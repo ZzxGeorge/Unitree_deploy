@@ -1,0 +1,252 @@
+simulation:
+  scene: climb/scene_climb_v2.xml
+  depth_delay_ms: 0
+
+FSM:
+  _:
+    Passive:
+      id: 1
+    FixStand:
+      id: 2
+    Velocity:
+      id: 4
+      type: RLBase
+    Recovery:
+      id: 7
+      type: RLBase
+    Climb:
+      id: 3
+      type: Climb
+  Passive:
+    transitions:
+      FixStand:
+        joystick: LT + up.on_pressed
+        keyboard: '2'
+      Recovery:
+        joystick: RB + Y.on_pressed
+        keyboard: '7'
+    mode:
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    - 1
+    kd:
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+  FixStand:
+    transitions:
+      Passive:
+        joystick: LT + B.on_pressed
+        keyboard: '1'
+      Climb:
+        joystick: RT + A.on_pressed
+        keyboard: '3'
+      Velocity:
+        joystick: RT + up.on_pressed
+        keyboard: '4'
+      Recovery:
+        joystick: RB + Y.on_pressed
+        keyboard: '7'
+    kp:
+    - 40.17923847137318
+    - 99.09842777666113
+    - 40.17923847137318
+    - 99.09842777666113
+    - 28.50124619574858
+    - 28.50124619574858
+    - 40.17923847137318
+    - 99.09842777666113
+    - 40.17923847137318
+    - 99.09842777666113
+    - 28.50124619574858
+    - 28.50124619574858
+    - 40.17923847137318
+    - 28.50124619574858
+    - 28.50124619574858
+    - 14.25062309787429
+    - 14.25062309787429
+    - 14.25062309787429
+    - 14.25062309787429
+    - 14.25062309787429
+    - 16.77832748089279
+    - 16.77832748089279
+    - 14.25062309787429
+    - 14.25062309787429
+    - 14.25062309787429
+    - 14.25062309787429
+    - 14.25062309787429
+    - 16.77832748089279
+    - 16.77832748089279
+    kd:
+    - 2.5578897650279457
+    - 6.3088018534966395
+    - 2.5578897650279457
+    - 6.3088018534966395
+    - 1.814445686584846
+    - 1.814445686584846
+    - 2.5578897650279457
+    - 6.3088018534966395
+    - 2.5578897650279457
+    - 6.3088018534966395
+    - 1.814445686584846
+    - 1.814445686584846
+    - 2.5578897650279457
+    - 1.814445686584846
+    - 1.814445686584846
+    - 0.907222843292423
+    - 0.907222843292423
+    - 0.907222843292423
+    - 0.907222843292423
+    - 0.907222843292423
+    - 1.06814150219
+    - 1.06814150219
+    - 0.907222843292423
+    - 0.907222843292423
+    - 0.907222843292423
+    - 0.907222843292423
+    - 0.907222843292423
+    - 1.06814150219
+    - 1.06814150219
+    ts:
+    - 0
+    - 2
+    qs:
+    - []
+    - - -0.312
+      - 0.0
+      - 0.0
+      - 0.669
+      - -0.363
+      - 0.0
+      - -0.312
+      - 0.0
+      - 0.0
+      - 0.669
+      - -0.363
+      - 0.0
+      - 0.0
+      - 0.0
+      - 0.0
+      - 0.2
+      - 0.2
+      - 0.0
+      - 0.6
+      - 0.0
+      - 0.0
+      - 0.0
+      - 0.2
+      - -0.2
+      - 0.0
+      - 0.6
+      - 0.0
+      - 0.0
+      - 0.0
+  Velocity:
+    policy_dir: config/policy/velocity/v0
+    transitions:
+      Passive:
+        joystick: LT + B.on_pressed
+        keyboard: '1'
+      FixStand:
+        joystick: LT + up.on_pressed
+        keyboard: '2'
+      Climb:
+        joystick: RT + A.on_pressed
+        keyboard: '3'
+      Recovery:
+        joystick: RB + Y.on_pressed
+        keyboard: '7'
+  Recovery:
+    check_bad_orientation: false
+    policy_dir: config/policy/recovery/v5
+    transitions:
+      Passive:
+        joystick: LT + B.on_pressed
+        keyboard: '1'
+      FixStand:
+        joystick: LT + up.on_pressed
+        keyboard: '2'
+      Climb:
+        joystick: RT + A.on_pressed
+        keyboard: '3'
+      Velocity:
+        joystick: RT + up.on_pressed
+        keyboard: '4'
+  Climb:
+    policy_dir: config/policy/climb/v2
+    transitions:
+      Passive:
+        joystick: LT + B.on_pressed
+        keyboard: '1'
+      FixStand:
+        joystick: LT + up.on_pressed
+        keyboard: '2'
+      Recovery:
+        joystick: RB + Y.on_pressed
+        keyboard: '7'
+      Velocity:
+        joystick: RT + up.on_pressed
+        keyboard: '4'
+    depth:
+      bind: 127.0.0.1
+      port: 15151
+      timeout_s: 0.5
+      near_m: 0.3
+      far_m: 3.0
+health_log:
+  enabled: false
+  out_dir: logs/g1_health
+  control_hz: 1000.0
+  log_hz: 50.0

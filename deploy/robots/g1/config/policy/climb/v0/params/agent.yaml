@@ -1,0 +1,114 @@
+seed: 42
+device: cuda:0
+num_steps_per_env: 24
+max_iterations: 20000
+ckpt_manipulator: null
+policy:
+  class_name: EncoderActorCritic
+  init_noise_std: 0.05
+  actor_hidden_dims:
+  - 256
+  - 128
+  - 128
+  critic_hidden_dims:
+  - 128
+  - 128
+  activation: elu
+  encoder_configs:
+    depth:
+      class_name: Conv2dHeadModel
+      component_names:
+      - depth_image
+      output_size: 64
+      takeout_input_components: true
+      channels:
+      - 16
+      - 32
+      - 64
+      kernel_sizes:
+      - 3
+      - 3
+      - 3
+      strides:
+      - 2
+      - 2
+      - 2
+      hidden_sizes: []
+      paddings:
+      - 1
+      - 1
+      - 1
+      nonlinearity: ELU
+      use_maxpool: false
+      use_global_avg_pool: false
+  critic_encoder_configs: null
+algorithm:
+  class_name: HeterogeneousMultiExpertDagger
+  value_loss_coef: 0.0
+  use_clipped_value_loss: false
+  clip_param: 0.2
+  entropy_coef: 0.0
+  num_learning_epochs: 4
+  num_mini_batches: 4
+  learning_rate: 0.0003
+  optimizer_class_name: AdamW
+  schedule: fixed
+  gamma: 0.99
+  lam: 0.95
+  advantage_mixing_weights: 1.0
+  desired_kl: null
+  max_grad_norm: 1.0
+  clip_min_std: 1.0e-12
+  student_obs_dim: 6624
+  student_obs_schema:
+  - - velocity_command
+    - 15
+  - - projected_gravity
+    - 15
+  - - base_ang_vel
+    - 15
+  - - joint_pos_rel
+    - 145
+  - - joint_vel
+    - 145
+  - - last_action
+    - 145
+  - - depth_image
+    - 6144
+  route_obs_group: teacher_route
+  valid_mask_obs_group: teacher_valid_mask
+  loss_weight_obs_group: null
+  rollout_mode: teacher_rollin
+  teacher_rollin_start_prob: 1.0
+  teacher_rollin_end_prob: 0.0
+  teacher_rollin_decay_iterations: 2000
+  policy_normalizer_mode: fresh_trainable
+  student_init_checkpoint: null
+  buffer_dilation_ratio: 1.0
+  teachers:
+  - name: unified_height_ppo
+    route_id: 0
+    checkpoint: /root/gpufree-data/climb/instinct_xu/logs/instinct_rl/g1_masked_transition_ppo_hist5/20261119_151541_MaskedTransition_Start12_End100_Hist5_distance_masks_from20261110_115316/model_13000.pt
+    obs_group: teacher_height
+    expected_obs_dim: 3115
+    expected_action_dim: 29
+    action_adapter: identity
+    loss_weight: 1.0
+    expected_algorithm_class: PPO
+    require_normalizer: true
+save_interval: 500
+log_interval: 1
+experiment_name: g1_unified_depth_dagger_hist5
+run_name: d435_depth
+logger: wandb
+wandb_project: g1-visual-depth-dagger
+resume: false
+load_run: null
+load_checkpoint: model_.*.pt
+normalizers:
+  policy:
+    class_name: EmpiricalNormalizationWithPassthrough
+    passthrough_slices:
+    - - 480
+      - 6624
+requires_teacher_checkpoint: true

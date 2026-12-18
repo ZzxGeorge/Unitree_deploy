@@ -1,0 +1,7 @@
+extends: config_climb.yaml
+simulation:
+  scene: climb/scene_climb_v2.xml
+  depth_delay_ms: 20
+FSM:
+  Climb:
+    policy_dir: config/policy/climb/depth_ppo_30000

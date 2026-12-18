@@ -1,0 +1,12 @@
+{
+  "source": "instinct_xu/logs/instinct_rl/depth_ppo_30000_exported",
+  "training_config": "masked_transition_depth_ppo_cfg.G1MaskedTransitionDepthPpoEnvCfg",
+  "scene": "climb/scene_climb_v2.xml",
+  "sha256": {
+    "exported/0-depth.onnx": "7296f5f689fa0e9d113c222cb1fadc06314b98c807fbd1788afb61fe1d1bd910",
+    "exported/actor.onnx": "3853ea2291f6c2b0e4e3c9a310628ba59564a9244a7137cd58a1f0ea117d50bf",
+    "exported/policy_normalizer.npz": "f508eaed08c1bf086f29c44a7a07bb09d05c34f60a3e4208f394a5ef6afaad65",
+    "params/agent.yaml": "7c26e5431be44d6146c3d538741f989cbfc45adae1eb5b32a5c993617142ed22",
+    "params/env.yaml": "418f552976285a7540ad61bbf0db3bef61912ced564c1adbabc7921b848ec283"
+  }
+}

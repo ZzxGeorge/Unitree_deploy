@@ -1,0 +1,13 @@
+# Preserve exported assets and bundled Linux libraries byte-for-byte.
+*.onnx binary
+*.onnx.data binary
+*.npz binary
+*.stl binary
+*.STL binary
+*.so binary
+*.so.* binary
+*.csv -text
+**/params/env.yaml -text
+**/params/agent.yaml -text
+g1 text eol=lf
+*.sh text eol=lf

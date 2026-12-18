@@ -1,0 +1,38 @@
+# Local CMake builds and generated files
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
+Testing/
+*.o
+*.a
+
+# Samples and logs can contain robot and host data. Motion CSVs are inputs.
+logs/
+log/
+MUJOCO_LOG.TXT
+*.log
+/core
+core.[0-9]*
+*.zip
+*.pkl
+*.tar
+*.tar.gz
+*.bak
+*.swp
+*~
+
+# Local settings, virtual environments and credentials
+.local/
+.venv/
+.env
+.env.*
+.idea/
+.vscode/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+*.pem
+*.key

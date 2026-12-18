@@ -1,0 +1,191 @@
+simulation:
+  scene: scene_29dof.xml
+
+FSM:
+  _: # enabled fsms
+    Passive:
+      id: 1
+    FixStand:
+      id: 2
+    Velocity:
+      id: 3
+      type: RLBase
+    Mimic_Backflip:
+      id: 4
+      type: Mimic
+    Mimic_Kongfan:
+      id: 5
+      type: Mimic
+    Mimic_GangnamRecovery:
+      id: 6
+      type: MimicRecovery
+    Recovery:
+      id: 7
+      type: RLBase
+
+
+  Passive:
+    transitions:
+      FixStand:
+        joystick: LT + up.on_pressed
+        keyboard: "2"
+      Recovery:
+        joystick: RB + Y.on_pressed
+        keyboard: "7"
+    mode: [
+      1,1,1,1,1,1,
+      1,1,1,1,1,1,
+      1,1,1,
+      1,1,1,1,1,1,1,
+      1,1,1,1,1,1,1,
+    ]
+    kd: [
+      3,3,3,3,3,3,
+      3,3,3,3,3,3,
+      3,3,3,
+      3,3,3,3,3,3,3,
+      3,3,3,3,3,3,3,
+    ]
+
+
+  FixStand:
+    transitions:
+      Passive:
+        joystick: LT + B.on_pressed
+        keyboard: "1"
+      Velocity:
+        joystick: RT + A.on_pressed
+        keyboard: "3"
+
+    kp: [
+      100,100,100,150,40,40,
+      100,100,100,150,40,40,
+      200,200,200,
+      40,40,40,40,40,40,40,
+      40,40,40,40,40,40,40,
+    ]
+    kd: [
+      2,2,2,4,2,2,
+      2,2,2,4,2,2,
+      5,5,5,
+      10,10,10,10,10,10,10,
+      10,10,10,10,10,10,10,
+    ]
+    ts: [0, 2]
+    qs: [
+      [],
+      [ -0.1, 0,0,0.3,-0.2,0,
+        -0.1, 0,0,0.3,-0.2,0,
+        0,0,0,
+        0.35, 0.18,0,0.87,0,0,0,
+        0.35,-0.18,0,0.87,0,0,0
+      ]
+    ]
+
+
+  Velocity:
+    transitions:
+      Passive:
+        joystick: LT + B.on_pressed
+        keyboard: "1"
+      Mimic_Kongfan:
+        joystick: RB + A.on_pressed
+        keyboard: "5"
+      Mimic_Backflip:
+        joystick: RB + X.on_pressed
+        keyboard: "4"
+      Mimic_GangnamRecovery:
+        joystick: RB + B.on_pressed
+        keyboard: "6"
+      Recovery:
+        joystick: RB + Y.on_pressed
+        keyboard: "7"
+
+    policy_dir: config/policy/velocity/v0
+
+
+  Mimic_Kongfan:
+    transitions:
+      Passive:
+        joystick: LT + B.on_pressed
+        keyboard: "1"
+      Velocity:
+        joystick: RT + A.on_pressed
+        keyboard: "3"
+
+    motion_file: config/policy/mimic/kongfan_xu_8.26/params/G1_Backflip_50hz_velocity_default_hold1s_trans0p5s_end1p5s.npz
+    policy_dir: config/policy/mimic/kongfan_xu_8.26
+    time_start: 0.0
+    time_end: 8.92
+    check_bad_orientation: false
+
+
+  Mimic_Backflip:
+    transitions:
+      Passive:
+        joystick: LT + B.on_pressed
+        keyboard: "1"
+      Velocity:
+        joystick: RT + A.on_pressed
+        keyboard: "3"
+
+    motion_file: config/policy/mimic/kongfan_backward/v1/params/kongfan_yufei_v2.npz
+    policy_dir: config/policy/mimic/kongfan_backward/v1
+    time_start: 0.0
+    time_end: 6.86
+    check_bad_orientation: false
+
+
+  Recovery:
+    # Match lab Recovery.passive_protection: False: allow get-up from a fall.
+    check_bad_orientation: false
+    transitions:
+      Passive:
+        joystick: LT + B.on_pressed
+        keyboard: "1"
+      Velocity:
+        joystick: RT + A.on_pressed
+        keyboard: "3"
+
+    policy_dir: config/policy/recovery/v5
+
+
+  Mimic_GangnamRecovery:
+    transitions:
+      Passive:
+        joystick: LT + B.on_pressed
+        keyboard: "1"
+      Velocity:
+        joystick: RT + A.on_pressed
+        keyboard: "3"
+
+    policy_dir: config/policy/mimic/gangnam_style_recovery
+    motion_file: config/policy/mimic/gangnam_style_recovery/params/G1_gangnam_style_V01.bvh_60hz.csv
+    fps: 60
+    end_state: Velocity
+    # Stage II: freeze the fall frame, issue the recovery pose, then resume.
+    tracking_to_recovery_tilt_threshold: 0.65
+    recovery_to_tracking_tilt_threshold: 0.20
+    recovery_to_tracking_joint_pos_threshold: 0.15
+    recovery_to_tracking_ang_vel_threshold: 0.60
+    recovery_to_tracking_joint_vel_threshold: 0.75
+    recovery_to_tracking_time_s: 1.0
+    recovery_root_height: 0.8
+    recovery_joint_pos: [
+      -0.1, 0.0, 0.0, 0.3, -0.2, 0.0,
+      -0.1, 0.0, 0.0, 0.3, -0.2, 0.0,
+      0.0, 0.0, 0.0,
+      0.3, 0.25, 0.0, 0.97, 0.15, 0.0, 0.0,
+      0.3, -0.25, 0.0, 0.97, -0.15, 0.0, 0.0
+    ]
+
+
+# G1 motor, command, BMS and control-loop health logging.
+health_log:
+  enabled: false
+  out_dir: logs/g1_health
+  control_hz: 1000.0
+  log_hz: 50.0
+  print_hz: 1.0
+  ring_seconds: 30.0
+  enable_bms: true
