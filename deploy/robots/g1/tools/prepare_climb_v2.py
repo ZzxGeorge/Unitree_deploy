@@ -92,7 +92,11 @@ def generate(training_root, scene_source, policy=None, parameters_only=False):
     assert math.isclose(proxy["update_period"], 1/30, rel_tol=1e-12)
     camera.update(projection="training_proxy_remap", proxy_focal_px=focal,
                   capture_period_s=env["depth_update_period_s"], control_period_s=.02,
-                  physics_dt=env["sim"]["dt"], near_m=env["depth_near_m"], far_m=env["depth_far_m"])
+                  physics_dt=env["sim"]["dt"], near_m=env["depth_near_m"], far_m=env["depth_far_m"],
+                  noise_std_m=env["depth_noise_std_m"], dropout_prob=env["depth_dropout_prob"])
+    # The extra image-space corruption block is present only in depth PPO exports.
+    if "depth_dr" in env:
+        camera["depth_dr"] = deepcopy(env["depth_dr"])
     deploy = dict(joint_ids_map=[sdk.index(j) for j in policy_joints],
         step_dt=env["sim"]["dt"] * env["decimation"],
         stiffness=[actuator("stiffness", j) for j in sdk],

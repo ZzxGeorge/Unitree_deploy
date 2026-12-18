@@ -1,6 +1,7 @@
 #pragma once
 
 #include "climb_camera_geometry.h"
+#include "climb_depth_randomization.h"
 #include <mujoco/mujoco.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -22,7 +23,7 @@ public:
     // No settings retains the legacy direct projection / 25 Hz stream.
     ClimbDepthPublisher(const mjModel* model, const std::string& host="127.0.0.1",
                         int port=15151, YAML::Node settings=YAML::Node(), double delay_s=0.,
-                        bool check_only=false)
+                        bool check_only=false, std::optional<uint32_t> training_seed=std::nullopt)
         : model_(model), delay_s_(delay_s) {
         camera_ = mj_name2id(model, mjOBJ_CAMERA, "climb_depth");
         if (camera_ < 0) throw std::runtime_error("Scene has no climb_depth camera");
@@ -49,6 +50,12 @@ public:
         } else {
             prepare_legacy_rays();
         }
+        if (training_seed) {
+            if (!proxy || delay_s_ != 0.)
+                throw std::invalid_argument("Train depth requires proxy settings without fixed delay");
+            noise_.emplace(settings, *training_seed);
+            timing_.emplace(settings, *training_seed, period_);
+        }
         const uint16_t endian = 1;
         if (*reinterpret_cast<const unsigned char*>(&endian) != 1)
             throw std::runtime_error("Depth protocol requires little endian");
@@ -70,9 +77,11 @@ public:
     }
     void reset() {
         ++session_;
-        sequence_=0;
+        sequence_=dropped_=0;
         initialized_=false;
         pending_.clear();
+        pixels_.fill(0.f);
+        if (timing_) timing_->reset();
     }
     bool maybe_publish(const mjData* data) {
         if (initialized_ && data->time+1e-9<last_time_) reset();
@@ -80,41 +89,36 @@ public:
         if (first) {
             origin_=data->time;
             next_index_=1;
-            next_capture_=origin_+period_;
+            next_capture_=origin_+period_-phase();
             initialized_=true;
         }
         if (first || data->time+1e-9>=next_capture_) {
-            Pending frame;
-            frame.ready=data->time+(first ? 0. : delay_s_);
-            frame.pixels=capture(data);
-            std::memcpy(frame.packet.data(),"G1DP",4);
-            write(frame.packet.data()+4,uint16_t(48));
-            write(frame.packet.data()+6,uint16_t(32));
-            write(frame.packet.data()+8,sequence_++);
-            write(frame.packet.data()+16,double(data->time));
-            write(frame.packet.data()+24,session_);
-            std::memcpy(frame.packet.data()+32,frame.pixels.data(),frame.pixels.size()*sizeof(float));
-            pending_.push_back(std::move(frame));
+            // Randomize after proxy remapping, exactly once per new capture.
+            // Reset images use the same noise but always arrive immediately.
+            auto pixels=capture(data);
+            if (noise_) noise_->apply(pixels);
+            std::optional<double> delay = first ? 0. : delay_s_;
+            if (timing_ && !first) delay=timing_->next_delay();
+            const auto sequence=sequence_++;
+            if (delay) pending_.push_back({data->time+*delay,data->time,sequence,std::move(pixels)});
+            else ++dropped_;
             if (!first) {
                 ++next_index_;
-                next_capture_=origin_+next_index_*period_;
+                next_capture_=origin_+next_index_*period_-phase();
                 if (data->time+1e-9>=next_capture_)
                     throw std::runtime_error("Physics skipped a depth capture deadline");
             }
         }
         last_time_=data->time;
-        bool delivered=false;
-        while (!pending_.empty() && pending_.front().ready<=data->time+1e-9) {
-            const auto& frame=pending_.front();
-            const auto sent=::sendto(socket_,frame.packet.data(),frame.packet.size(),MSG_DONTWAIT,
-                reinterpret_cast<const sockaddr*>(&endpoint_),sizeof(endpoint_));
-            if (sent!=static_cast<ssize_t>(frame.packet.size()))
-                throw std::runtime_error("Failed to send climb depth frame");
-            pixels_=frame.pixels;
-            pending_.pop_front();
-            delivered=true;
-        }
-        return delivered;
+        // Queue is in capture order. A newer frame may arrive first under
+        // jitter. Retire every older capture so it cannot rewind the stream.
+        const auto newest=std::find_if(pending_.rbegin(),pending_.rend(),
+            [&](const Pending& frame){ return frame.ready<=data->time+1e-9; });
+        if (newest==pending_.rend()) return false;
+        if (socket_>=0) send_frame(*newest);
+        pixels_=newest->pixels;
+        pending_.erase(pending_.begin(),newest.base());
+        return true;
     }
     std::unique_ptr<unsigned char[]> preview() const {
         constexpr int scale=6, width=48*scale, height=32*scale;
@@ -128,15 +132,32 @@ public:
         return rgb;
     }
     const auto& rays() const { return rays_; }
-    // Reuse exactly the runtime projection and geometry for offline preflight.
-    std::array<float,1536> check_frame(const mjData* data) const { return capture(data); }
+    const auto& pixels() const { return pixels_; }
+    double phase() const { return timing_ ? timing_->phase() : 0.; }
+    double base_delay() const { return timing_ ? timing_->base() : delay_s_; }
+    uint64_t captures() const { return sequence_; }
+    uint64_t drops() const { return dropped_; }
 private:
     static constexpr std::size_t packet_size=32+1536*4;
     struct Pending {
-        double ready=0.;
-        std::array<char,packet_size> packet{};
-        std::array<float,1536> pixels{};
+        double ready, captured;
+        uint64_t sequence;
+        climb::DepthPixels pixels;
     };
+    void send_frame(const Pending& frame) const {
+        std::array<char,packet_size> packet;
+        std::memcpy(packet.data(),"G1DP",4);
+        write(packet.data()+4,uint16_t(48));
+        write(packet.data()+6,uint16_t(32));
+        write(packet.data()+8,frame.sequence);
+        write(packet.data()+16,frame.captured);
+        write(packet.data()+24,session_);
+        std::memcpy(packet.data()+32,frame.pixels.data(),frame.pixels.size()*sizeof(float));
+        const auto sent=::sendto(socket_,packet.data(),packet.size(),MSG_DONTWAIT,
+            reinterpret_cast<const sockaddr*>(&endpoint_),sizeof(endpoint_));
+        if (sent!=static_cast<ssize_t>(packet.size()))
+            throw std::runtime_error("Failed to send climb depth frame");
+    }
     void prepare_legacy_rays() {
         if (model_->cam_resolution[2*camera_]!=48 || model_->cam_resolution[2*camera_+1]!=32 ||
             model_->cam_sensorsize[2*camera_]<=0 || model_->cam_sensorsize[2*camera_+1]<=0)
@@ -183,10 +204,12 @@ private:
     const mjModel* model_;
     int camera_=-1,socket_=-1;
     sockaddr_in endpoint_{};
-    uint64_t sequence_=0,session_=0,next_index_=1;
+    uint64_t sequence_=0,session_=0,next_index_=1,dropped_=0;
     bool initialized_=false;
     double last_time_=0.,origin_=0.,next_capture_=0.,period_=.04,delay_s_=0.;
     std::array<climb::ProxyRay,1536> rays_{};
     std::array<float,1536> pixels_{};
+    std::optional<climb::DepthRandomizer> noise_;
+    std::optional<climb::DepthDeliveryRandomizer> timing_;
     std::deque<Pending> pending_;
 };

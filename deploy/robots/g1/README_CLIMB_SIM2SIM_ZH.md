@@ -23,16 +23,53 @@
 | `config_climb_v0.yaml` | `v0` | 480 | 544 | 25 Hz | 0 ms |
 | `config_climb_v1.yaml` | `v1` | 480 | 544 | 25 Hz | 0 ms |
 
-旧入口 `config_climb_depth_ppo_24000.yaml` 和旧策略目录都链接到 30000。导出来源、训练配置名和 5 个原始文件的 SHA-256 见 [source_manifest.json](config/policy/climb/depth_ppo_30000/source_manifest.json)。`./g1 check` 会核对这些摘要。
+PPO 30000 的导出来源、训练配置名和 5 个原始文件的 SHA-256 见 [source_manifest.json](config/policy/climb/depth_ppo_30000/source_manifest.json)。`./g1 check` 会核对这些摘要。
 
-在同一策略上对比 A、B 两种模拟延迟时，分别运行以下命令。`--depth-delay-ms` 只影响本次模拟器启动。
+## 深度相机模式
+
+从仓库根目录启动。以下三条命令任选一条。PPO 30000 默认使用 `play`。
 
 ```bash
-./g1 -c config_climb_depth_ppo_30000.yaml --depth-delay-ms 0
-./g1 -c config_climb_depth_ppo_30000.yaml --depth-delay-ms 20
+./g1 -c config_climb_depth_ppo_30000.yaml --depth-mode clean
+./g1 -c config_climb_depth_ppo_30000.yaml --depth-mode play
+./g1 -c config_climb_depth_ppo_30000.yaml --depth-mode train
 ```
 
-0 ms 为无附加延迟。20 ms 接近训练 Play，重置后的首帧立即交付以初始化历史。两种模式均关闭随机噪声、抖动及整帧丢失。训练用的延迟随机化没有叠加到这里。
+| 模式 | 模拟延迟 | 图像扰动 |
+| --- | --- | --- |
+| `clean` | 0 ms | 关闭 |
+| `play` | 固定 20 ms | 关闭 |
+| `train` | 启动和每次重置时在 0–40 ms 均匀抽取基础延迟，逐帧叠加 ±5 ms 均匀抖动，最低为 0 ms。整帧丢失率 1% | 读取所选策略的 `params/deploy.yaml` 中的 `depth_camera` |
+
+`train` 仅适用于单帧本体的 PPO 30000 和 DAgger v2。模拟器启动时在一个采集周期内随机选择相位。重置会清空等待交付的图像，保留采集相位，并立即交付带噪首帧初始化历史。只有新采集的图像会加噪。控制器在 50 Hz 控制周期中重复使用同一帧时，像素保持不变。MuJoCo 预览显示最近交付的图像。日志中的 `age_ms` 还包含采集与控制周期的时间差，丢帧时会增大。
+
+PPO 30000 按其训练配置使用以下图像扰动。
+
+- 高斯噪声标准差随深度从近端 0.01 m 线性增至远端 0.03 m。单像素丢失概率为 1%。
+- 水平邻域内深度差超过 0.25 m 时，远侧边缘以 30% 概率缺失。每个 2×3 像素块另有 0.5% 概率缺失。
+- 每帧有 50% 概率进行 3×3 高斯模糊，仅对有效点加权。另有 0.2% 概率用随机异常图像替换整帧。这种异常帧仍可交付，整帧丢失时则继续使用上一帧。
+
+DAgger v2 按自己的配置只加固定标准差 0.01 m 的像素噪声和 1% 的单像素缺失，并启用其时序随机化。所有扰动仅用于仿真测试，参数来自训练假设，不能用作实机相机的标定或延迟补偿。
+
+### 复测相机扰动
+
+```bash
+./g1 check -c config_climb_depth_ppo_30000.yaml --depth-mode train --depth-seed 42
+./g1 -c config_climb_depth_ppo_30000.yaml --depth-mode train --depth-seed 42
+```
+
+第一条在固定姿态下检查 1 秒仿真时间，输出采集、丢弃和交付帧数，统计包含重置首帧。截止时仍在排队的帧尚未计入交付。第二条启动模拟器和控制器。省略 `--depth-seed` 时会生成随机种子并打印在启动日志中。固定种子能在同一构建和相同采集、重置顺序下复现扰动序列，无法保证机器人轨迹相同，也无法与 PyTorch 按种子逐像素复现。
+
+分开运行时只给 `./g1 sim` 添加深度参数。原有 `--depth-delay-ms 0` 和 `--depth-delay-ms 20` 分别等同于 `clean` 和 `play`，不能与 `--depth-mode` 同时传入。`train` 不会叠加原配置的固定 20 ms 延迟。
+
+如需用 `-c` 长期选择同一组参数，可在 `deploy/robots/g1/config/` 新建一个继承配置。命令行模式优先，`simulation.depth_mode` 优先于继承的 `depth_delay_ms`。仅在 `train` 下可选填 `depth_seed`，范围为 0 至 4294967295。
+
+```yaml
+extends: config_climb_depth_ppo_30000.yaml
+simulation:
+  depth_mode: train
+  depth_seed: 42
+```
 
 ## 键盘与状态切换
 

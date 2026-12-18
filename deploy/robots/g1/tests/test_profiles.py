@@ -60,14 +60,86 @@ class Profiles(unittest.TestCase):
                     self.assertEqual(Path(sim[sim.index("--depth-config") + 1]), policy / "params/deploy.yaml")
                     self.assertTrue(sim[sim.index("-s") + 1].endswith("/climb/scene_climb_v2.xml"))
 
-    def test_old_name_and_override(self):
-        old = "config_climb_depth_ppo_24000.yaml"
-        new = "config_climb_depth_ppo_30000.yaml"
-        self.assertEqual(effective(old), effective(new))
-        root = CONFIG / "policy/climb"
-        self.assertTrue((root / "depth_ppo_24000").samefile(root / "depth_ppo_30000"))
-        sim, _ = preview(old, "--depth-delay-ms", "0")
+    def test_depth_delay_override(self):
+        sim, _ = preview("config_climb_depth_ppo_30000.yaml", "--depth-delay-ms", "0")
         self.assertEqual(sim[sim.index("--depth-delay-ms") + 1], "0")
+        self.assertNotIn("--depth-mode", sim)
+
+    def test_depth_modes(self):
+        for profile, mode in [("config_climb_depth_ppo_30000.yaml", "clean"),
+                              ("config_climb_v0.yaml", "play"), ("config_climb_v1.yaml", "clean")]:
+            with self.subTest(profile=profile, mode=mode):
+                sim, ctrl = preview(profile, "--depth-mode", mode)
+                self.assertEqual(sim[sim.index("--depth-mode") + 1], mode)
+                self.assertNotIn("--depth-delay-ms", sim)
+                self.assertNotIn("--depth-seed", sim)
+                self.assertNotIn("--depth-mode", ctrl)
+        for seed in ("0", "4294967295"):
+            sim, = preview("config_climb_depth_ppo_30000.yaml", "sim",
+                           "--depth-mode", "train", "--depth-seed", seed)
+            self.assertEqual(sim[sim.index("--depth-seed") + 1], seed)
+            self.assertNotIn("--depth-delay-ms", sim)
+        sim, ctrl = preview("config_climb.yaml", "--depth-mode", "train")
+        self.assertEqual(sim[sim.index("--depth-mode") + 1], "train")
+        self.assertTrue(0 <= int(sim[sim.index("--depth-seed") + 1]) < 2**32)
+        self.assertNotIn("--depth-seed", ctrl)
+
+    def test_depth_preflight(self):
+        command = [LAUNCHER, "check", "-c", "config_climb_depth_ppo_30000.yaml"]
+
+        def check(*opts):
+            output = subprocess.check_output([*command, *opts], cwd=SIM, text=True)
+            return "\n".join(line for line in output.splitlines() if line.startswith("Depth "))
+
+        default = check()
+        self.assertIn("Depth mode = play", default)
+        self.assertIn("delay = 20 ms", default)
+        clean = check("--depth-mode", "clean")
+        self.assertIn("delay = 0 ms", clean)
+        self.assertIn("no image noise", clean)
+        args = ("--depth-mode", "train", "--depth-seed", "42")
+        train = check(*args)
+        self.assertIn("Depth mode = train", train)
+        self.assertIn("seed=42 ", train)
+        self.assertIn("captures=31 ", train)
+        self.assertEqual(check(*args), train)
+
+    def test_depth_yaml_overrides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / "train.yaml"
+            profile.write_text(f"extends: {CONFIG / 'config_climb_depth_ppo_30000.yaml'}\n"
+                               "simulation: {depth_mode: train, depth_seed: 123}\n")
+            sim, _ = preview(profile)
+            self.assertEqual(sim[sim.index("--depth-mode") + 1], "train")
+            self.assertEqual(sim[sim.index("--depth-seed") + 1], "123")
+            self.assertNotIn("--depth-delay-ms", sim)
+            sim, _ = preview(profile, "--depth-seed", "0")
+            self.assertEqual(sim[sim.index("--depth-seed") + 1], "0")
+            sim, _ = preview(profile, "--depth-mode", "play")
+            self.assertEqual(sim[sim.index("--depth-mode") + 1], "play")
+            self.assertNotIn("--depth-seed", sim)
+            sim, _ = preview(profile, "--depth-delay-ms", "0")
+            self.assertNotIn("--depth-mode", sim)
+            self.assertNotIn("--depth-seed", sim)
+            self.assertEqual(sim[sim.index("--depth-delay-ms") + 1], "0")
+
+    def test_invalid_depth_options(self):
+        modern = "config_climb.yaml"
+        for profile, args, message in [
+            ("config.yaml", ["--depth-mode", "clean"], "没有深度策略"),
+            ("config_climb_v1.yaml", ["--depth-mode", "train"], "单帧"),
+            (modern, ["ctrl", "--depth-mode", "play"], "只用于"),
+            (modern, ["--depth-mode", "train", "--depth-delay-ms", "0"], "--depth-delay-ms"),
+            (modern, ["--depth-seed", "42"], "只适用于 train"),
+            (modern, ["--depth-mode", "clean", "--depth-seed", "0"], "只适用于 train"),
+            (modern, ["--depth-mode", "train", "--depth-seed", "-1"], "4294967295"),
+            (modern, ["--depth-mode", "train", "--depth-seed", "4294967296"], "4294967295"),
+        ]:
+            with self.subTest(profile=profile, args=args):
+                result = subprocess.run([LAUNCHER, "-c", profile, "--dry-run", *args],
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
     def test_inheritance(self):
         with tempfile.TemporaryDirectory() as directory:

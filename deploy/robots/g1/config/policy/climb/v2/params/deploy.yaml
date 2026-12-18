@@ -336,6 +336,8 @@ depth_camera:
   physics_dt: 0.005
   near_m: 0.3
   far_m: 3.0
+  noise_std_m: 0.01
+  dropout_prob: 0.01
 policy_joint_names:
 - left_hip_pitch_joint
 - right_hip_pitch_joint

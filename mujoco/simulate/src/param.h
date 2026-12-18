@@ -6,6 +6,9 @@
 #include <filesystem>
 #include <vector>
 #include <cmath>
+#include <cstdint>
+#include <optional>
+#include <random>
 
 namespace param
 {
@@ -31,6 +34,8 @@ inline struct SimulationConfig
     bool require_depth = false;
     YAML::Node depth_deploy;
     double depth_delay_ms = 0.;
+    std::string depth_mode;
+    std::optional<uint32_t> training_seed;
     std::vector<double> effort_limits, velocity_limits;
 
     void load_from_yaml(const std::string &filename)
@@ -72,7 +77,9 @@ inline po::variables_map helper(int argc, char** argv)
         ("check", "Load and check the scene and depth settings without GUI, DDS or UDP")
         ("require-depth", po::bool_switch(&config.require_depth), "Require a climb_depth camera in the scene")
         ("depth-config", po::value<std::filesystem::path>(&config.depth_config), "Depth deploy.yaml; required for v2")
-        ("depth-delay-ms", po::value<double>(&config.depth_delay_ms)->default_value(0.), "Validation mode A=0 ms or B=20 ms")
+        ("depth-delay-ms", po::value<double>(&config.depth_delay_ms), "Fixed delay of 0 or 20 ms (no randomization)")
+        ("depth-mode", po::value<std::string>(&config.depth_mode), "Depth camera: clean, play or train")
+        ("depth-seed", po::value<int64_t>(), "Optional uint32 seed for train depth only")
         ("scene,s", po::value<std::filesystem::path>(&config.robot_scene), "Absolute scene or path relative to mujoco/scenes/<robot>/")
     ;
 
@@ -88,8 +95,29 @@ inline po::variables_map helper(int argc, char** argv)
 
     if (config.depth_delay_ms != 0. && config.depth_delay_ms != 20.)
         throw std::runtime_error("depth-delay-ms must be 0 or 20");
+    if (vm.count("depth-mode")) {
+        if (vm.count("depth-delay-ms"))
+            throw std::runtime_error("Use either --depth-mode or --depth-delay-ms");
+        config.require_depth = true;
+        if (config.depth_mode == "play") config.depth_delay_ms = 20.;
+        else if (config.depth_mode == "train") {
+            if (config.depth_config.empty())
+                throw std::runtime_error("train requires --depth-config for a single-frame depth policy");
+            if (vm.count("depth-seed")) {
+                const auto seed = vm["depth-seed"].as<int64_t>();
+                if (seed < 0 || seed > UINT32_MAX)
+                    throw std::runtime_error("--depth-seed must be in [0, 4294967295]");
+                config.training_seed = static_cast<uint32_t>(seed);
+            } else config.training_seed = std::random_device{}();
+        } else if (config.depth_mode != "clean")
+            throw std::runtime_error("--depth-mode must be clean, play or train");
+    } else config.depth_mode = config.depth_delay_ms == 20. ? "play" : "clean";
+    if (vm.count("depth-seed") && !config.training_seed)
+        throw std::runtime_error("--depth-seed requires --depth-mode train");
     if (!config.depth_config.empty()) {
         config.depth_deploy = YAML::LoadFile(config.depth_config.string());
+        if (config.training_seed && config.depth_deploy["policy_contract"]["proprio_dim"].as<int>(0) != 96)
+            throw std::runtime_error("train requires a single-frame depth policy");
         config.effort_limits = config.depth_deploy["effort_limits"].as<std::vector<double>>();
         config.velocity_limits = config.depth_deploy["velocity_limits"].as<std::vector<double>>();
         if (config.effort_limits.size()!=29 || config.velocity_limits.size()!=29)

@@ -358,12 +358,29 @@ namespace
       if (!settings.IsMap() || settings["projection"].as<std::string>("")!="training_proxy_remap")
         throw std::runtime_error("--depth-config requires depth_camera.projection=training_proxy_remap");
     }
+    const auto seed=param::config.training_seed;
+    auto publisher=std::make_unique<ClimbDepthPublisher>(model,"127.0.0.1",15151,settings,
+        param::config.depth_delay_ms*.001,check_only,seed);
     if (!check_only)
       std::cout << "Publishing climb depth to 127.0.0.1:15151" << std::endl;
-    std::cout << "Depth validation delay = " << param::config.depth_delay_ms
-              << " ms; no image noise, no jitter, no frame drops" << std::endl;
-    return std::make_unique<ClimbDepthPublisher>(model,"127.0.0.1",15151,settings,
-        param::config.depth_delay_ms*.001,check_only);
+    std::cout << "Depth mode = " << param::config.depth_mode << std::endl;
+    if (seed) {
+      const auto dr=settings["depth_dr"];
+      std::cout << "Depth train: seed=" << *seed << " phase_ms=" << 1000*publisher->phase()
+                << " base_delay_ms=" << 1000*publisher->base_delay()
+                << " jitter_ms=+/-" << 1000*settings["delay_jitter_s"].as<double>()
+                << " frame_drop=" << settings["frame_drop_prob"]
+                << " noise_std_m=" << settings["noise_std_m"]
+                << " pixel_drop=" << settings["dropout_prob"] << std::endl;
+      if (dr && dr["enabled"].as<bool>())
+        std::cout << "Depth train: far_noise_std_m=" << dr["far_noise_std_m"]
+                  << " edge_drop=" << dr["edge_dropout_prob"] << " patch_drop=" << dr["patch_dropout_prob"]
+                  << " blur=" << dr["blur_prob"] << " OOD=" << dr["ood_frame_prob"] << std::endl;
+    } else {
+      std::cout << "Depth validation delay = " << param::config.depth_delay_ms
+                << " ms; no image noise, no jitter, no frame drops" << std::endl;
+    }
+    return publisher;
   }
 
   void CheckScene(const std::filesystem::path& path)
@@ -383,12 +400,27 @@ namespace
     ResetRobot(model.get(),data.get());
     auto depth=MakeDepthPublisher(model.get(),true);
     if (depth) {
-      const auto frame=depth->check_frame(data.get());
-      const auto valid=std::count_if(frame.begin(),frame.end(),[](float z) {
-        return std::isfinite(z) && z>=.3f && z<=3.f;
-      });
-      std::cout << "Depth check: 48x32, " << valid << "/" << frame.size()
-                << " pixels in [0.3, 3.0] m at reset\n";
+      // Exercise the runtime delivery path without creating a UDP socket.
+      if (!depth->maybe_publish(data.get())) throw std::runtime_error("Missing reset image");
+      const auto& frame=depth->pixels();
+      if (param::config.training_seed) {
+        const auto start=data->time;
+        int delivered=1;
+        for (int i=1; i*model->opt.timestep<=1.+1e-9; ++i) {
+          data->time=start+i*model->opt.timestep;
+          if (depth->maybe_publish(data.get())) ++delivered;
+          if (!std::all_of(frame.begin(),frame.end(),[](float z){return z>=.3f && z<=3.f;}))
+            throw std::runtime_error("Randomized depth out of range");
+        }
+        std::cout << "Depth check: train 48x32, static pose for 1 s including reset, captures="
+                  << depth->captures() << " dropped=" << depth->drops() << " delivered=" << delivered << '\n';
+      } else {
+        const auto valid=std::count_if(frame.begin(),frame.end(),[](float z) {
+          return std::isfinite(z) && z>=.3f && z<=3.f;
+        });
+        std::cout << "Depth check: 48x32, " << valid << "/" << frame.size()
+                  << " pixels in [0.3, 3.0] m at reset\n";
+      }
     }
     std::cout << "Scene check passed: " << path.string() << ", motors=" << model->nu
               << ", timestep=" << model->opt.timestep << " s (no GUI, DDS or UDP)\n";
@@ -405,28 +437,31 @@ namespace
     const bool sim_clock_control = param::config.depth_deploy.IsMap() &&
         param::config.depth_deploy["sim2sim"] &&
         param::config.depth_deploy["sim2sim"]["use_sim_time"].as<bool>(false);
-    if (depth_publisher) depth_publisher->maybe_publish(d);
+    bool preview_pending = depth_publisher && depth_publisher->maybe_publish(d);
+    const auto refresh_preview = [&] {
+      if (!depth_publisher || !preview_pending || sim.newimagerequest.load()!=0) return;
+      // Keep only the latest delivered frame, including an immediate reset.
+      sim.user_images_new_.clear();
+      sim.user_images_new_.emplace_back(mjrRect{350,20,288,192},depth_publisher->preview());
+      sim.newimagerequest.store(1);
+      preview_pending = false;
+      if (sim.newtextrequest.load() == 0) {
+        sim.user_texts_new_.clear();
+        const std::string title = param::config.depth_deploy.IsMap()
+            ? "Policy depth 48 x 32 | 30 Hz | proxy remap" : "Policy depth 48 x 32 | 25 Hz";
+        sim.user_texts_new_.emplace_back(mjFONT_NORMAL, mjGRID_TOPRIGHT,
+            title + " | " + param::config.depth_mode,"0.3 m white / 3.0 m or invalid black");
+        sim.newtextrequest.store(1);
+      }
+    };
     const auto step = [&] {
       mj_step(m, d);
       if (depth_publisher) {
         // Refresh q/dq/IMU at the post-step timestamp. This is a physics
         // update; depth rays are still generated only on capture deadlines.
         mj_forward(m, d);
-        if (depth_publisher->maybe_publish(d) && sim.newimagerequest.load() == 0) {
-          // RenderLoop swaps this buffer before acknowledging the request.
-          sim.user_images_new_.clear();
-          sim.user_images_new_.emplace_back(
-              mjrRect{350, 20, 288, 192}, depth_publisher->preview());
-          sim.newimagerequest.store(1);
-        }
-        if (sim.newtextrequest.load() == 0) {
-          sim.user_texts_new_.clear();
-          sim.user_texts_new_.emplace_back(
-              mjFONT_NORMAL, mjGRID_TOPRIGHT,
-              param::config.depth_deploy.IsMap() ? "Policy depth 48 x 32 | 30 Hz | proxy remap" : "Policy depth 48 x 32 | 25 Hz",
-              "0.3 m white / 3.0 m or invalid black");
-          sim.newtextrequest.store(1);
-        }
+        if (depth_publisher->maybe_publish(d)) preview_pending=true;
+        refresh_preview();
       }
     };
 
@@ -457,6 +492,7 @@ namespace
           m = mnew;
           d = dnew;
           depth_publisher = MakeDepthPublisher(m);
+          preview_pending = depth_publisher && depth_publisher->maybe_publish(d);
 
           // allocate ctrlnoise
           free(ctrlnoise);
@@ -489,6 +525,7 @@ namespace
           m = mnew;
           d = dnew;
           depth_publisher = MakeDepthPublisher(m);
+          preview_pending = depth_publisher && depth_publisher->maybe_publish(d);
 
           // allocate ctrlnoise
           free(ctrlnoise);
@@ -519,9 +556,12 @@ namespace
           ResetRobot(m, d);
           if (depth_publisher) {
             depth_publisher->reset();
-            depth_publisher->maybe_publish(d);
+            preview_pending=depth_publisher->maybe_publish(d);
+            if (param::config.training_seed)
+              std::cout << "Depth train: reset base_delay_ms=" << 1000*depth_publisher->base_delay() << std::endl;
           }
         }
+        refresh_preview();
 
         // run only if model is present
         if (m)

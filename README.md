@@ -82,9 +82,21 @@ export MUJOCO_DIR="$HOME/.mujoco/mujoco-3.11.0"
 | `config_climb_v0.yaml` | v0 Hist5 | `climb/scene_climb.xml` | 25 Hz，0 ms |
 | `config_climb_v1.yaml` | v1 Hist5 | `climb/scene_climb.xml` | 25 Hz，0 ms |
 
-`config_climb_depth_ppo_24000.yaml` 和 `policy/climb/depth_ppo_24000` 是兼容链接，实际使用 **30000**。添加新版本时请新建目录，写入旧链接会直接改到 30000。
-
 **按键随配置变化。** 平地配置中 `3` 是 Velocity、`4` 是后空翻。Climb 系列中 `3` 是 Climb、`4` 是 Velocity。两组均以 Passive 启动，`1` 返回 Passive，`2` 进入 FixStand，`7` 进入 Recovery。可用的切换路径由各状态的 `transitions` 决定。详见 [Climb 操作与时序](deploy/robots/g1/README_CLIMB_SIM2SIM_ZH.md) 和 [平地恢复与动作策略](deploy/robots/g1/README_RECOVERY_ZH.md)。
+
+### PPO 30000 深度相机随机化
+
+默认使用 `play`，固定延迟 20 ms，关闭随机噪声。用 `train` 开启训练时的图像噪声、局部缺失、模糊、异常帧、延迟抖动和丢帧。用 `clean` 检查无噪声、零附加延迟的基线。
+
+```bash
+# 每次启动随机采样
+./g1 -c config_climb_depth_ppo_30000.yaml --depth-mode train
+
+# 固定种子进行离线预检，去掉 check 即可用同一组相机扰动启动仿真
+./g1 check -c config_climb_depth_ppo_30000.yaml --depth-mode train --depth-seed 42
+```
+
+分开启动时只给 `./g1 sim` 加深度参数。随机化仅作用于 MuJoCo，参数和复测方法见 [深度相机模式](deploy/robots/g1/README_CLIMB_SIM2SIM_ZH.md#深度相机模式)。
 
 ### 分两个终端运行
 

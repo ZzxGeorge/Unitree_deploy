@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import shlex
 import signal
 import subprocess
@@ -21,6 +22,7 @@ SIM = ROOT / "mujoco/simulate"
 SCENES = ROOT / "mujoco/scenes/g1"
 CTRL = G1 / "build/g1_ctrl"
 VIEWER = SIM / "build/unitree_mujoco"
+DEPTH_MODES = ("clean", "play", "train")
 
 
 def build(source, jobs):
@@ -87,9 +89,32 @@ def policies(fsm, verify):
         yield kind, state, deploy
 
 
-def commands(path, delay_override=None, verify=False):
+def depth_settings(sim, mode=None, delay=None, seed=None):
+    # A CLI choice overrides both YAML choices. In a child YAML, depth_mode
+    # takes precedence over the parent's inherited depth_delay_ms.
+    override = mode is not None or delay is not None
+    if not override:
+        mode = sim.get("depth_mode")
+        if mode is None:
+            delay = sim.get("depth_delay_ms", 0)
+    if mode is not None and mode not in DEPTH_MODES:
+        raise ValueError("simulation.depth_mode 请选择 clean、play 或 train")
+    if mode is None and (isinstance(delay, bool) or delay not in (0, 20)):
+        raise ValueError("深度场景支持 0 或 20 ms 延迟")
+    if seed is None and (not override or mode == "train"):
+        seed = sim.get("depth_seed")
+    if seed is not None:
+        if mode != "train":
+            raise ValueError("--depth-seed 或 simulation.depth_seed 只适用于 train 模式")
+        if type(seed) is not int or not 0 <= seed < 2**32:
+            raise ValueError("深度随机种子必须是 0 至 4294967295 的整数")
+    return mode, delay, seed
+
+
+def commands(path, args, verify=False):
     config = load_profile(path)
     sim = config["simulation"]
+    mode, delay, seed = depth_settings(sim, args.depth_mode, args.depth_delay_ms, args.depth_seed)
     scene = require_file(SCENES / sim["scene"])
     simulator = [VIEWER, "-r", "g1", "-s", scene, "-i", "0", "-n", "lo"]
     controller = [CTRL, "-n", "lo", "-c", path]
@@ -100,7 +125,12 @@ def commands(path, delay_override=None, verify=False):
         receiver = state["depth"]
         if (receiver["bind"], receiver["port"]) != ("127.0.0.1", 15151):
             raise ValueError("本地 MuJoCo 深度发布地址固定为 127.0.0.1:15151")
-        camera = yaml.safe_load(deploy.read_text()).get("depth_camera")
+        settings = yaml.safe_load(deploy.read_text())
+        camera = settings.get("depth_camera")
+        contract = settings.get("policy_contract") or {}
+        if mode == "train" and (not isinstance(camera, dict) or contract.get("proprio_dim") != 96
+                                or camera.get("noise_std_m") is None or camera.get("dropout_prob") is None):
+            raise ValueError(f"train 需要单帧深度代理策略及 depth_camera.noise_std_m 和 dropout_prob  {deploy}")
         if camera:
             if camera["projection"] != "training_proxy_remap":
                 raise ValueError(f"未支持的深度投影  {deploy}")
@@ -108,11 +138,17 @@ def commands(path, delay_override=None, verify=False):
                 raise ValueError(f"深度范围与 {deploy} 不一致")
             simulator.extend(["--depth-config", deploy])
         depth = True
-    delay = sim.get("depth_delay_ms", 0) if delay_override is None else delay_override
-    if delay not in (0, 20) or (not depth and delay):
-        raise ValueError("深度场景支持 0 或 20 ms 延迟，平地请使用 0")
+    if not depth and (mode is not None or delay):
+        raise ValueError("当前配置没有深度策略，请用 -c 选择包含 Climb 的配置")
     if depth:
-        simulator.extend(["--require-depth", "--depth-delay-ms", str(delay)])
+        simulator.append("--require-depth")
+        if mode is None:
+            simulator.extend(["--depth-delay-ms", str(delay)])
+        else:
+            simulator.extend(["--depth-mode", mode])
+        if mode == "train":
+            # Preflight and the viewer share this exact command and seed.
+            simulator.extend(["--depth-seed", str(seed if seed is not None else secrets.randbits(32))])
     return simulator, controller
 
 
@@ -122,7 +158,7 @@ def preflight(simulator, verbose=False):
         print(result.stdout, end="", flush=True)
     else:
         for line in result.stdout.splitlines():
-            if line.startswith(("Scene check", "Depth check", "Depth validation")):
+            if line.startswith(("Scene check", "Depth check", "Depth validation", "Depth mode", "Depth train")):
                 print(line, flush=True)
     result.check_returncode()
 
@@ -165,7 +201,10 @@ def main():
                         help="列出配置、编译、预检、离线回归、单独仿真、单独控制、联合启动")
     parser.add_argument("-c", "--config", help="控制器 YAML 文件名或路径，默认 config.yaml")
     parser.add_argument("-j", "--jobs", type=int, default=4, help="编译并行度")
-    parser.add_argument("--depth-delay-ms", type=int, choices=[0, 20], help="临时覆盖深度延迟")
+    depth = parser.add_mutually_exclusive_group()
+    depth.add_argument("--depth-delay-ms", type=int, choices=[0, 20], help="临时覆盖深度延迟")
+    depth.add_argument("--depth-mode", choices=DEPTH_MODES, help="模拟器深度模式，覆盖 YAML 模式和延迟")
+    parser.add_argument("--depth-seed", type=int, help="train 模式的随机种子，范围 0 至 4294967295")
     parser.add_argument("--dry-run", action="store_true", help="只显示启动命令")
     if len(sys.argv) == 1:
         parser.print_help()
@@ -176,8 +215,9 @@ def main():
         parser.error("--dry-run 仅用于 run / sim / ctrl")
     if args.config and action in ("build", "list", "test"):
         parser.error("-c 用于 run / sim / ctrl / check")
-    if args.depth_delay_ms is not None and action not in ("check", "run", "sim"):
-        parser.error("--depth-delay-ms 用于 check / run / sim")
+    if action not in ("check", "run", "sim") and any(
+            value is not None for value in (args.depth_delay_ms, args.depth_mode, args.depth_seed)):
+        parser.error("--depth-mode、--depth-seed、--depth-delay-ms 只用于 check / run / sim")
     profiles = sorted(CONFIG.glob("*.yaml"))
     if action == "list":
         for path in profiles:
@@ -188,7 +228,14 @@ def main():
                 sim = cfg["simulation"]
                 if "Climb" in cfg["FSM"]["_"]:
                     policy = Path(cfg["FSM"]["Climb"]["policy_dir"]).name
-                    info = f"{policy}  {sim.get('depth_delay_ms', 0)} ms"
+                    mode, delay, seed = depth_settings(sim)
+                    if mode is None:
+                        mode = "clean" if delay == 0 else "play"
+                    info = f"{policy}  {mode}"
+                    if mode == "train":
+                        info += f"  seed={seed if seed is not None else '随机'}"
+                    elif delay is not None:
+                        info += f"  {delay} ms"
                 else:
                     info = " ".join(cfg["FSM"]["_"])
                 print(f"{path.name:<38} {sim['scene']:<28} {info}")
@@ -203,14 +250,14 @@ def main():
     if action in ("check", "test"):
         for path in [profile_path(args.config)] if args.config else profiles:
             print(f"检查 {path.name}", flush=True)
-            simulator, _ = commands(path, args.depth_delay_ms, verify=True)
+            simulator, _ = commands(path, args, verify=True)
             preflight(simulator, verbose=bool(args.config))
         if action == "test":
             subprocess.run([sys.executable, G1 / "tests/test_profiles.py"], check=True)
             build(G1 / "tests", args.jobs)
             subprocess.run(["ctest", "--output-on-failure"], cwd=G1 / "tests/build", check=True)
         return 0
-    simulator, controller = commands(profile_path(args.config or "config.yaml"), args.depth_delay_ms)
+    simulator, controller = commands(profile_path(args.config or "config.yaml"), args)
     selected = {"run": [simulator, controller], "sim": [simulator], "ctrl": [controller]}[action]
     for command in selected:
         print(shlex.join(map(str, command)), flush=True)
