@@ -99,9 +99,10 @@ def generate(source):
                   capture_period_s=meta["depth_update_period_s"], control_period_s=meta["control_dt_s"],
                   physics_dt=dt, near_m=meta["depth_near_m"], far_m=meta["depth_far_m"],
                   noise_std_m=meta["depth_noise_std_m"], dropout_prob=meta["depth_dropout_prob"])
-    ranges = env["commands"]["base_velocity"]["ranges"]
-    velocity = dict(fixed_command=None, ranges={k: ranges[k] for k in ("lin_vel_x", "lin_vel_y", "ang_vel_z")},
-                    keyboard=dict(w=.5, s=-.5, a=.5, d=-.5, q=1., e=-1.))
+    # Stage 4A deployment caps are narrower than the original training ranges.
+    limits = dict(lin_vel_x=[-.7, 1.1], lin_vel_y=[-.7, .7], ang_vel_z=[-1.2, 1.2])
+    velocity = dict(fixed_command=None, ranges=limits,
+                    keyboard=dict(w=1.1, s=-.7, a=.7, d=-.7, q=1.2, e=-1.2))
     deploy = dict(joint_ids_map=[sdk.index(j) for j in policy], step_dt=meta["control_dt_s"], **drives,
                   default_joint_pos=defaults, commands=dict(base_velocity=velocity),
                   actions=dict(JointPositionAction=dict(clip=None, joint_names=[".*"], scale=[1.]*29,

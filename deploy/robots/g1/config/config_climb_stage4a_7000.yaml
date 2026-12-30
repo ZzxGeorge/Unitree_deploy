@@ -20,4 +20,4 @@ FSM:
   Climb:
     policy_dir: config/policy/climb/stage4a_7000
     # Optional per-key overrides, independent of training limits and model hashes.
-    keyboard: {w: 0.5, s: -0.5, a: 0.5, d: -0.5, q: 1.0, e: -1.0}
+    keyboard: {w: 1.1, s: -0.7, a: 0.7, d: -0.7, q: 1.2, e: -1.2}
