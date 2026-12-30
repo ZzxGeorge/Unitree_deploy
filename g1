@@ -75,7 +75,15 @@ def policies(fsm, verify):
             continue
         folder = G1 / state["policy_dir"]
         deploy = require_file(folder / "params/deploy.yaml")
-        files = ("0-depth.onnx", "actor.onnx", "policy_normalizer.npz") if kind == "Climb" else ("policy.onnx",)
+        files = ("policy.onnx",)
+        if kind == "Climb":
+            contract = yaml.safe_load(deploy.read_text()).get("policy_contract") or {}
+            if contract.get("format") == "stage4a_onnx":
+                model = contract["model"]
+                files = (model, Path(model).with_suffix(".json"))
+                require_file(folder / "source_manifest.json")
+            else:
+                files = ("0-depth.onnx", "actor.onnx", "policy_normalizer.npz")
         for file in files:
             require_file(folder / "exported" / file)
         if kind in ("Mimic", "MimicRecovery"):
@@ -89,7 +97,7 @@ def policies(fsm, verify):
         yield kind, state, deploy
 
 
-def depth_settings(sim, mode=None, delay=None, seed=None):
+def depth_settings(sim, mode=None, delay=None, seed=None, noise=None):
     # A CLI choice overrides both YAML choices. In a child YAML, depth_mode
     # takes precedence over the parent's inherited depth_delay_ms.
     override = mode is not None or delay is not None
@@ -101,11 +109,11 @@ def depth_settings(sim, mode=None, delay=None, seed=None):
         raise ValueError("simulation.depth_mode 请选择 clean、play 或 train")
     if mode is None and (isinstance(delay, bool) or delay not in (0, 20)):
         raise ValueError("深度场景支持 0 或 20 ms 延迟")
-    if seed is None and (not override or mode == "train"):
+    if seed is None and (not override or mode == "train" or noise == "on"):
         seed = sim.get("depth_seed")
     if seed is not None:
-        if mode != "train":
-            raise ValueError("--depth-seed 或 simulation.depth_seed 只适用于 train 模式")
+        if mode != "train" and not (mode == "play" and noise == "on"):
+            raise ValueError("--depth-seed 或 simulation.depth_seed 只适用于 train 或 Stage 4A 带噪 play")
         if type(seed) is not int or not 0 <= seed < 2**32:
             raise ValueError("深度随机种子必须是 0 至 4294967295 的整数")
     return mode, delay, seed
@@ -114,11 +122,12 @@ def depth_settings(sim, mode=None, delay=None, seed=None):
 def commands(path, args, verify=False):
     config = load_profile(path)
     sim = config["simulation"]
-    mode, delay, seed = depth_settings(sim, args.depth_mode, args.depth_delay_ms, args.depth_seed)
+    mode, delay, seed = depth_settings(sim, args.depth_mode, args.depth_delay_ms, args.depth_seed, args.depth_noise)
     scene = require_file(SCENES / sim["scene"])
     simulator = [VIEWER, "-r", "g1", "-s", scene, "-i", "0", "-n", "lo"]
     controller = [CTRL, "-n", "lo", "-c", path]
     depth = False
+    stage4a = False
     for kind, state, deploy in policies(config["FSM"], verify):
         if kind != "Climb":
             continue
@@ -128,9 +137,12 @@ def commands(path, args, verify=False):
         settings = yaml.safe_load(deploy.read_text())
         camera = settings.get("depth_camera")
         contract = settings.get("policy_contract") or {}
-        if mode == "train" and (not isinstance(camera, dict) or contract.get("proprio_dim") != 96
+        stage4a = contract.get("format") == "stage4a_onnx"
+        if stage4a and (not camera or contract.get("proprio_dim") != 468 or contract.get("observation_dim") != 6612):
+            raise ValueError(f"Stage 4A 需要 468 维本体和四帧深度图  {deploy}")
+        if mode == "train" and (not isinstance(camera, dict) or (not stage4a and contract.get("proprio_dim") != 96)
                                 or camera.get("noise_std_m") is None or camera.get("dropout_prob") is None):
-            raise ValueError(f"train 需要单帧深度代理策略及 depth_camera.noise_std_m 和 dropout_prob  {deploy}")
+            raise ValueError(f"train 需要单帧深度代理策略或 Stage 4A 及相机噪声参数  {deploy}")
         if camera:
             if camera["projection"] != "training_proxy_remap":
                 raise ValueError(f"未支持的深度投影  {deploy}")
@@ -138,6 +150,14 @@ def commands(path, args, verify=False):
                 raise ValueError(f"深度范围与 {deploy} 不一致")
             simulator.extend(["--depth-config", deploy])
         depth = True
+    if args.depth_noise is not None:
+        if not stage4a or mode != "play":
+            raise ValueError("--depth-noise on|off 仅用于 Stage 4A play 模式")
+        simulator.extend(["--depth-noise", args.depth_noise])
+    if args.free_camera:
+        if not stage4a:
+            raise ValueError("--free-camera 仅用于 Stage 4A")
+        simulator.append("--free-camera")
     if not depth and (mode is not None or delay):
         raise ValueError("当前配置没有深度策略，请用 -c 选择包含 Climb 的配置")
     if depth:
@@ -146,9 +166,20 @@ def commands(path, args, verify=False):
             simulator.extend(["--depth-delay-ms", str(delay)])
         else:
             simulator.extend(["--depth-mode", mode])
-        if mode == "train":
+        if mode == "train" or args.depth_noise == "on":
             # Preflight and the viewer share this exact command and seed.
             simulator.extend(["--depth-seed", str(seed if seed is not None else secrets.randbits(32))])
+    if args.course_seed is not None or args.box_count is not None:
+        if not sim.get("course"):
+            raise ValueError("--course-seed 和 --box-count 需要 simulation.course")
+    if sim.get("course") and args.action != "ctrl":
+        sys.path.insert(0, str(G1 / "tools"))
+        from stage4a_course import generate_course
+
+        course_seed = secrets.randbits(32) if args.course_seed is None else args.course_seed
+        scene, layout = generate_course(scene, sim["course"], course_seed, args.box_count)
+        simulator[simulator.index("-s") + 1] = scene
+        print(f"Course seed={course_seed}  layout={layout}", file=sys.stderr, flush=True)
     return simulator, controller
 
 
@@ -204,7 +235,11 @@ def main():
     depth = parser.add_mutually_exclusive_group()
     depth.add_argument("--depth-delay-ms", type=int, choices=[0, 20], help="临时覆盖深度延迟")
     depth.add_argument("--depth-mode", choices=DEPTH_MODES, help="模拟器深度模式，覆盖 YAML 模式和延迟")
-    parser.add_argument("--depth-seed", type=int, help="train 模式的随机种子，范围 0 至 4294967295")
+    parser.add_argument("--depth-seed", type=int, help="train 或带噪 play 的随机种子，范围 0 至 4294967295")
+    parser.add_argument("--depth-noise", choices=["on", "off"], help="Stage 4A play 图像噪声，保留固定延迟")
+    parser.add_argument("--course-seed", type=int, help="固定连续箱体路线种子，独立于深度种子")
+    parser.add_argument("--box-count", type=int, help="覆盖箱体数量")
+    parser.add_argument("--free-camera", action="store_true", help="Stage 4A 使用自由视角，不跟随骨盆")
     parser.add_argument("--dry-run", action="store_true", help="只显示启动命令")
     if len(sys.argv) == 1:
         parser.print_help()
@@ -215,9 +250,10 @@ def main():
         parser.error("--dry-run 仅用于 run / sim / ctrl")
     if args.config and action in ("build", "list", "test"):
         parser.error("-c 用于 run / sim / ctrl / check")
-    if action not in ("check", "run", "sim") and any(
-            value is not None for value in (args.depth_delay_ms, args.depth_mode, args.depth_seed)):
-        parser.error("--depth-mode、--depth-seed、--depth-delay-ms 只用于 check / run / sim")
+    if action not in ("check", "run", "sim") and (args.free_camera or any(
+            value is not None for value in (args.depth_delay_ms, args.depth_mode, args.depth_seed,
+                                            args.depth_noise, args.course_seed, args.box_count))):
+        parser.error("场景和深度参数只用于 check / run / sim")
     profiles = sorted(CONFIG.glob("*.yaml"))
     if action == "list":
         for path in profiles:

@@ -5,6 +5,17 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(../Dependencies.cmake)
 enable_testing()
 
+add_executable(window_keys_test window_keys_test.cpp)
+target_link_libraries(window_keys_test PRIVATE g1_dependencies)
+add_test(NAME window_keys COMMAND window_keys_test)
+
+add_executable(stage4a_offline_test stage4a_offline_test.cpp ${G1_DIR}/src/State_Climb.cpp)
+target_include_directories(stage4a_offline_test BEFORE PRIVATE stubs)
+target_link_libraries(stage4a_offline_test PRIVATE g1_dependencies rt)
+add_test(NAME stage4a_policy COMMAND python3 ${G1_DIR}/tests/test_stage4a_policy.py
+    $<TARGET_FILE:stage4a_offline_test> ${G1_DIR}/config/policy/climb/stage4a_7000)
+add_test(NAME stage4a_course COMMAND python3 ${G1_DIR}/tests/test_stage4a_course.py)
+
 # Build the real state implementations with in-memory messages instead of DDS.
 add_executable(recovery_offline_test
     recovery_offline_test.cpp
@@ -36,4 +47,7 @@ if(MUJOCO_DIR)
     add_test(NAME depth_randomization COMMAND depth_randomization_test
         ${G1_DIR}/config/policy/climb/depth_ppo_30000/params/deploy.yaml
         ${DEPLOY_DIR}/../mujoco/scenes/g1/climb/scene_climb_v2.xml)
+    add_test(NAME stage4a_depth COMMAND depth_randomization_test --stage4a
+        ${G1_DIR}/config/policy/climb/stage4a_7000/params/deploy.yaml
+        ${DEPLOY_DIR}/../mujoco/scenes/g1/climb/scene_climb_stage4a.xml)
 endif()

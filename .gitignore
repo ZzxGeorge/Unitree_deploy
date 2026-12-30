@@ -17,6 +17,8 @@ MUJOCO_LOG.TXT
 core.[0-9]*
 *.zip
 *.pkl
+/mujoco/scenes/g1/climb/scene_climb_stage4a_course.xml
+/mujoco/scenes/g1/climb/scene_climb_stage4a_course.json
 *.tar
 *.tar.gz
 *.bak

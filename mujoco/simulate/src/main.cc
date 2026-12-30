@@ -28,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -37,6 +38,7 @@
 #include "unitree_sdk2_bridge.h"
 #include "climb_depth_publisher.h"
 #include "climb_model_validation.h"
+#include "window_key_sender.h"
 #include "param.h"
 
 #define MUJOCO_PLUGIN_DIR "mujoco_plugin"
@@ -89,6 +91,7 @@ public:
 };
 inline ElasticBand elastic_band;
 std::atomic<bool> reset_robot_requested{false};
+static std::unique_ptr<WindowKeySender> window_keys;
 
 
 namespace
@@ -331,6 +334,7 @@ namespace
 
   void ResetRobot(mjModel* model, mjData* data)
   {
+    if (window_keys) window_keys->clear();
     const int home = (param::config.robot == "g1" ||
                       mj_name2id(model, mjOBJ_CAMERA, "climb_depth") >= 0)
         ? mj_name2id(model, mjOBJ_KEY, "home") : -1;
@@ -346,6 +350,8 @@ namespace
     if (!model) return nullptr;
     if (param::config.robot_scene.filename()=="scene_climb_v2.xml" && !param::config.depth_deploy.IsMap())
       throw std::runtime_error("scene_climb_v2.xml requires --depth-config <policy>/params/deploy.yaml");
+    if (param::config.robot_scene.filename().string().find("scene_climb_stage4a")==0 && !param::config.stage4a)
+      throw std::runtime_error("Stage 4A scenes require the Stage 4A --depth-config <policy>/params/deploy.yaml");
     if (mj_name2id(model, mjOBJ_CAMERA, "climb_depth") < 0) {
       if (param::config.require_depth || param::config.depth_deploy.IsMap())
         throw std::runtime_error("--require-depth or --depth-config requires a scene with a climb_depth camera");
@@ -358,13 +364,14 @@ namespace
       if (!settings.IsMap() || settings["projection"].as<std::string>("")!="training_proxy_remap")
         throw std::runtime_error("--depth-config requires depth_camera.projection=training_proxy_remap");
     }
-    const auto seed=param::config.training_seed;
+    const auto seed=param::config.depth_seed;
+    const bool train=param::config.depth_mode=="train";
     auto publisher=std::make_unique<ClimbDepthPublisher>(model,"127.0.0.1",15151,settings,
-        param::config.depth_delay_ms*.001,check_only,seed);
+        param::config.depth_delay_ms*.001,check_only,seed,train);
     if (!check_only)
       std::cout << "Publishing climb depth to 127.0.0.1:15151" << std::endl;
-    std::cout << "Depth mode = " << param::config.depth_mode << std::endl;
-    if (seed) {
+    std::cout << "Depth mode = " << param::config.depth_mode << " | noise=" << (seed?"on":"off") << std::endl;
+    if (train) {
       const auto dr=settings["depth_dr"];
       std::cout << "Depth train: seed=" << *seed << " phase_ms=" << 1000*publisher->phase()
                 << " base_delay_ms=" << 1000*publisher->base_delay()
@@ -376,6 +383,11 @@ namespace
         std::cout << "Depth train: far_noise_std_m=" << dr["far_noise_std_m"]
                   << " edge_drop=" << dr["edge_dropout_prob"] << " patch_drop=" << dr["patch_dropout_prob"]
                   << " blur=" << dr["blur_prob"] << " OOD=" << dr["ood_frame_prob"] << std::endl;
+    } else if (seed) {
+      std::cout << "Depth validation delay = " << param::config.depth_delay_ms
+                << " ms; no jitter, no frame drops; seed=" << *seed
+                << " noise_std_m=" << settings["noise_std_m"]
+                << " pixel_drop=" << settings["dropout_prob"] << std::endl;
     } else {
       std::cout << "Depth validation delay = " << param::config.depth_delay_ms
                 << " ms; no image noise, no jitter, no frame drops" << std::endl;
@@ -403,7 +415,7 @@ namespace
       // Exercise the runtime delivery path without creating a UDP socket.
       if (!depth->maybe_publish(data.get())) throw std::runtime_error("Missing reset image");
       const auto& frame=depth->pixels();
-      if (param::config.training_seed) {
+      if (param::config.depth_seed) {
         const auto start=data->time;
         int delivered=1;
         for (int i=1; i*model->opt.timestep<=1.+1e-9; ++i) {
@@ -412,7 +424,8 @@ namespace
           if (!std::all_of(frame.begin(),frame.end(),[](float z){return z>=.3f && z<=3.f;}))
             throw std::runtime_error("Randomized depth out of range");
         }
-        std::cout << "Depth check: train 48x32, static pose for 1 s including reset, captures="
+        std::cout << "Depth check: " << param::config.depth_mode
+                  << " 48x32, static pose for 1 s including reset, captures="
                   << depth->captures() << " dropped=" << depth->drops() << " delivered=" << delivered << '\n';
       } else {
         const auto valid=std::count_if(frame.begin(),frame.end(),[](float z) {
@@ -450,12 +463,31 @@ namespace
         const std::string title = param::config.depth_deploy.IsMap()
             ? "Policy depth 48 x 32 | 30 Hz | proxy remap" : "Policy depth 48 x 32 | 25 Hz";
         sim.user_texts_new_.emplace_back(mjFONT_NORMAL, mjGRID_TOPRIGHT,
-            title + " | " + param::config.depth_mode,"0.3 m white / 3.0 m or invalid black");
+            title + " | " + param::config.depth_mode + (param::config.depth_seed?" | noise on":" | noise off"),
+            "0.3 m white / 3.0 m or invalid black");
         sim.newtextrequest.store(1);
       }
     };
+    // Log the solver's actual coefficient once per platform/body pair. The
+    // material value alone does not reflect MuJoCo's contact mixing rules.
+    std::set<std::pair<int,int>> reported_contacts;
     const auto step = [&] {
       mj_step(m, d);
+      if (param::config.stage4a) {
+        for (int i=0; i<d->ncon; ++i) {
+          const auto& contact=d->contact[i];
+          if (contact.efc_address<0 || contact.geom[0]<0 || contact.geom[1]<0) continue;
+          const int side=m->geom_bodyid[contact.geom[0]]==0 ? 0 : 1;
+          const int box=contact.geom[side], body=m->geom_bodyid[contact.geom[1-side]];
+          if (m->geom_bodyid[box]!=0 || m->geom_group[box]!=2 || m->geom_type[box]!=mjGEOM_BOX ||
+              !reported_contacts.emplace(box,body).second) continue;
+          const char* name=mj_id2name(m,mjOBJ_GEOM,box);
+          const char* link=mj_id2name(m,mjOBJ_BODY,body);
+          std::cout << "Course contact: " << (name?name:"box") << " / " << (link?link:"link")
+                    << " configured_mu=" << m->geom_friction[3*box]
+                    << " friction[0]=" << contact.friction[0] << std::endl;
+        }
+      }
       if (depth_publisher) {
         // Refresh q/dq/IMU at the post-step timestamp. This is a physics
         // update; depth rays are still generated only on capture deadlines.
@@ -471,7 +503,13 @@ namespace
     // run until asked to exit
     while (!sim.exitrequest.load())
     {
-      if (sim.droploadrequest.load())
+      // SDK2 retains the initial model/data pointers throughout the run.
+      if (param::config.stage4a) {
+        const bool drop=sim.droploadrequest.exchange(false);
+        const int reload=sim.uiloadrequest.exchange(0);
+        if (drop || reload) std::cerr << "Restart Stage 4A to load a new course. Backspace resets this one.\n";
+      }
+      if (!param::config.stage4a && sim.droploadrequest.load())
       {
         sim.LoadMessage(sim.dropfilename);
         mjModel *mnew = LoadModel(sim.dropfilename, sim);
@@ -505,7 +543,7 @@ namespace
         }
       }
 
-      if (sim.uiloadrequest.load())
+      if (!param::config.stage4a && sim.uiloadrequest.load())
       {
         sim.uiloadrequest.fetch_sub(1);
         sim.LoadMessage(sim.filename);
@@ -554,10 +592,11 @@ namespace
         const std::unique_lock<std::recursive_mutex> lock(sim.mtx);
         if (m && d && reset_robot_requested.exchange(false)) {
           ResetRobot(m, d);
+          reported_contacts.clear();
           if (depth_publisher) {
             depth_publisher->reset();
             preview_pending=depth_publisher->maybe_publish(d);
-            if (param::config.training_seed)
+            if (param::config.depth_mode=="train")
               std::cout << "Depth train: reset base_delay_ms=" << 1000*depth_publisher->base_delay() << std::endl;
           }
         }
@@ -716,6 +755,14 @@ void PhysicsThread(mj::Simulate *sim, const char *filename)
       {
         const std::lock_guard<std::recursive_mutex> lock(sim->mtx);
         d = initial_data;
+        if (param::config.stage4a && !param::config.free_camera) {
+          sim->cam.type = mjCAMERA_TRACKING;
+          sim->cam.fixedcamid = -1;
+          sim->cam.trackbodyid = mj_name2id(m, mjOBJ_BODY, "pelvis");
+          sim->cam.distance = 3.8;
+          sim->cam.azimuth = 25.;
+          sim->cam.elevation = -20.;
+        }
       }
 
       // allocate ctrlnoise
@@ -780,23 +827,55 @@ __attribute__((used, visibility("default"))) extern "C" void _mj_rosettaError(co
 }
 #endif
 
-// user keyboard callback
+// Preserve the adapter's shortcuts outside the G1 controls.
+static GLFWkeyfun adapter_key_cb = nullptr;
+static GLFWwindowfocusfun adapter_focus_cb = nullptr;
+static GLFWwindowclosefun adapter_close_cb = nullptr;
+
+void user_focus_cb(GLFWwindow* window, int focused) {
+  if (!focused && window_keys) window_keys->clear();
+  if (adapter_focus_cb) adapter_focus_cb(window, focused);
+}
+
+void user_close_cb(GLFWwindow* window) {
+  if (window_keys) window_keys->clear();
+  if (adapter_close_cb) adapter_close_cb(window);
+}
+
 void user_key_cb(GLFWwindow* window, int key, int scancode, int act, int mods) {
+  if (window_keys && g1keys::bit(key)) {
+    // Always release, even if a shortcut modifier was pressed after the key.
+    if (act == GLFW_RELEASE) window_keys->change(g1keys::bit(key), false);
+    if (mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER)) {
+      if (adapter_key_cb) adapter_key_cb(window, key, scancode, act, mods);
+    } else if (act == GLFW_PRESS) {
+      // GLFW_REPEAT cannot re-arm a held key after reset or focus loss.
+      window_keys->change(g1keys::bit(key), true);
+    }
+    return;
+  }
   if (act==GLFW_PRESS)
   {
     if(param::config.enable_elastic_band == 1) {
       if (key==GLFW_KEY_9) {
         elastic_band.enable_ = !elastic_band.enable_;
+        return;
       } else if (key==GLFW_KEY_7 || key==GLFW_KEY_UP) {
         elastic_band.length_ -= 0.1;
+        return;
       } else if (key==GLFW_KEY_8 || key==GLFW_KEY_DOWN) {
         elastic_band.length_ += 0.1;
+        return;
       }
     }
     if(key==GLFW_KEY_BACKSPACE) {
+      if (window_keys) window_keys->clear();
       reset_robot_requested.store(true);
+      return;
     }
   }
+  if (key != GLFW_KEY_BACKSPACE && adapter_key_cb)
+    adapter_key_cb(window, key, scancode, act, mods);
 }
 
 // run event loop
@@ -853,6 +932,9 @@ int main(int argc, char **argv)
     std::make_unique<mj::GlfwAdapter>(),
     &cam, &opt, &pert, /* is_passive = */ false);
 
+  if (param::config.robot == "g1" && param::config.interface == "lo" && param::config.domain_id == 0)
+    window_keys = std::make_unique<WindowKeySender>();
+
   std::thread unitree_thread(UnitreeSdk2BridgeThread, sim.get());
 
   // start physics thread
@@ -869,8 +951,12 @@ int main(int argc, char **argv)
     physics_done.store(true);
   });
   // start simulation UI loop (blocking call)
-  glfwSetKeyCallback(static_cast<mj::GlfwAdapter*>(sim->platform_ui.get())->window_,user_key_cb);
+  auto* window = static_cast<mj::GlfwAdapter*>(sim->platform_ui.get())->window_;
+  adapter_key_cb = glfwSetKeyCallback(window, user_key_cb);
+  adapter_focus_cb = glfwSetWindowFocusCallback(window, user_focus_cb);
+  adapter_close_cb = glfwSetWindowCloseCallback(window, user_close_cb);
   sim->RenderLoop();
+  if (window_keys) window_keys->clear();
   // A window closed during an XML load can leave Simulate::Load waiting
   // for a render acknowledgement that will never come. Cover late loads too.
   while (!physics_done.load()) {
@@ -880,6 +966,7 @@ int main(int argc, char **argv)
   }
   physicsthreadhandle.join();
   unitree_thread.join();
+  window_keys.reset();
 
   // No SDK callback can access the physics data after both workers stopped.
   free(ctrlnoise);

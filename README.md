@@ -2,6 +2,8 @@
 
 在 Linux 上用同一套 C++ 控制器和 MuJoCo 测试不同策略。`-c` 选择一份控制器 YAML，仓库根目录的 `./g1` 同时读取其中的场景、策略版本和深度延迟。运行时无需 Isaac Lab、训练仓库或另一份 unitree_mujoco 源码。
 
+**[Stage 4A 视觉连续翻越使用说明](deploy/robots/g1/README_STAGE4A_ZH.md)** 介绍 6612D 单图策略、连续箱体、深度噪声对照及云端回归。编译后用 `./g1 -c config_climb_stage4a_7000.yaml --course-seed 42` 启动。
+
 ## 安装与编译
 
 以下步骤按 **Ubuntu 24.04 x86_64** 编写。本机验证使用 CMake 3.28、C++17、系统 Python 3.12、Unitree SDK2 和 MuJoCo 3.11.0。仓库内已包含控制器、定制仿真器源码、ONNX Runtime 1.22.0、G1 策略和场景资产。当前入口面向 **本机 sim2sim**。
@@ -72,13 +74,14 @@ export MUJOCO_DIR="$HOME/.mujoco/mujoco-3.11.0"
 ./g1 -c config_climb_depth_ppo_30000.yaml
 ```
 
-最后一条等价于 `./g1 run -c config_climb_depth_ppo_30000.yaml`。它先加载场景做预检，再启动模拟器和控制器。默认仅用 `lo`、DDS domain 0。每次只运行一组进程，避免共用控制话题和深度端口。键盘指令在控制器终端输入。按 `Ctrl+C` 停止联合启动的两个进程。更换配置时退出后重新运行，无需重新编译。
+最后一条等价于 `./g1 run -c config_climb_depth_ppo_30000.yaml`。它先加载场景做预检，再启动模拟器和控制器。默认仅用 `lo`、DDS domain 0。每次只运行一组进程，避免共用控制话题和深度端口。在控制器终端用数字键切换状态，聚焦 MuJoCo 窗口后可同时按住 W/S、A/D、Q/E 控制三轴速度。终端单键和手柄仍可用。按 `Ctrl+C` 停止联合启动的两个进程。更换配置时退出后重新运行，无需重新编译。
 
 | 选择文件 | 主要策略 | 场景 | 深度 |
 | --- | --- | --- | --- |
 | `config.yaml` | Velocity、Recovery、3 个 Mimic 状态 | `scene_29dof.xml` | 关闭 |
 | `config_climb.yaml` | DAgger v2 单帧本体 | `climb/scene_climb_v2.xml` | 30 Hz，0 ms |
 | `config_climb_depth_ppo_30000.yaml` | Depth PPO 30000 单帧本体 | `climb/scene_climb_v2.xml` | 30 Hz，20 ms |
+| `config_climb_stage4a_7000.yaml` | Stage 4A 6612D | `climb/scene_climb_stage4a.xml` 动态生成连续箱体 | 30 Hz，20 ms，可切换噪声 |
 | `config_climb_v0.yaml` | v0 Hist5 | `climb/scene_climb.xml` | 25 Hz，0 ms |
 | `config_climb_v1.yaml` | v1 Hist5 | `climb/scene_climb.xml` | 25 Hz，0 ms |
 

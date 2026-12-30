@@ -6,8 +6,28 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 inline void validate_climb_model(const mjModel* model,const YAML::Node& deploy) {
+    const auto camera = deploy["depth_camera"];
+    if (deploy["policy_contract"] && deploy["policy_contract"]["format"].as<std::string>("") == "stage4a_onnx") {
+        const int id = mj_name2id(model, mjOBJ_CAMERA, "climb_depth");
+        const auto frame = camera["frame"].as<std::string>();
+        const auto pos = camera["position"].as<std::vector<double>>();
+        const auto optical = camera["optical_quaternion_wxyz"].as<std::vector<double>>();
+        if (id < 0 || frame != "torso_link" || model->cam_bodyid[id] != mj_name2id(model, mjOBJ_BODY, frame.c_str()) ||
+            model->cam_mode[id] != mjCAMLIGHT_FIXED || pos.size() != 3 || optical.size() != 4)
+            throw std::runtime_error("Stage 4A requires a fixed torso_link depth camera");
+        for (int i = 0; i < 3; ++i)
+            if (std::abs(model->cam_pos[3*id+i]-pos[i]) > 1e-7)
+                throw std::runtime_error("Depth camera offset differs from the Stage 4A export");
+        // Optical (+Y down, +Z forward) to MuJoCo: postmultiply by Rx(pi).
+        const double q[4] = {-optical[1], optical[0], optical[3], -optical[2]};
+        double dot = 0.;
+        for (int i = 0; i < 4; ++i) dot += q[i]*model->cam_quat[4*id+i];
+        if (std::abs(std::abs(dot)-1.) > 1e-8)
+            throw std::runtime_error("Depth camera orientation differs from the Stage 4A export");
+    }
     const auto sdk=deploy["sdk_joint_names"].as<std::vector<std::string>>();
     const auto policy=deploy["policy_joint_names"].as<std::vector<std::string>>();
     const auto map=deploy["joint_ids_map"].as<std::vector<int>>();

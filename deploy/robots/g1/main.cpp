@@ -34,7 +34,7 @@ int main(int argc, char** argv)
 {
     // Load parameters
     auto vm = param::helper(argc, argv);
-    FSMState::keyboard = std::make_shared<Keyboard>();
+    FSMState::keyboard = std::make_shared<Keyboard>(vm["network"].as<std::string>() == "lo");
 
     std::cout << " --- Unitree Robotics --- \n";
     std::cout << "     G1-29dof Controller \n";
@@ -87,6 +87,7 @@ int main(int argc, char** argv)
     while (true)
     {
         sleep(1);
+        FSMState::keyboard->print_velocity();
     }
     
     return 0;

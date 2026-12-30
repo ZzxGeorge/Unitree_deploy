@@ -42,7 +42,8 @@ add_executable(unitree_mujoco
   "${_viewer}/simulate.cc"
 )
 target_include_directories(unitree_mujoco PRIVATE
-  "${MUJOCO_DIR}/include" "${_viewer}" src/lodepng)
+  "${MUJOCO_DIR}/include" "${_viewer}" src/lodepng
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../deploy/include")
 target_link_libraries(unitree_mujoco PRIVATE
   "${MUJOCO_DIR}/lib/libmujoco.so" glfw unitree_sdk2
   PkgConfig::SIM_DEPS Boost::program_options)

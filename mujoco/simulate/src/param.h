@@ -35,7 +35,9 @@ inline struct SimulationConfig
     YAML::Node depth_deploy;
     double depth_delay_ms = 0.;
     std::string depth_mode;
-    std::optional<uint32_t> training_seed;
+    bool stage4a = false;
+    bool free_camera = false;
+    std::optional<uint32_t> depth_seed;  // present iff images are randomized
     std::vector<double> effort_limits, velocity_limits;
 
     void load_from_yaml(const std::string &filename)
@@ -79,7 +81,9 @@ inline po::variables_map helper(int argc, char** argv)
         ("depth-config", po::value<std::filesystem::path>(&config.depth_config), "Depth deploy.yaml; required for v2")
         ("depth-delay-ms", po::value<double>(&config.depth_delay_ms), "Fixed delay of 0 or 20 ms (no randomization)")
         ("depth-mode", po::value<std::string>(&config.depth_mode), "Depth camera: clean, play or train")
-        ("depth-seed", po::value<int64_t>(), "Optional uint32 seed for train depth only")
+        ("depth-noise", po::value<std::string>(), "Stage 4A play only: image noise on/off at fixed delay")
+        ("depth-seed", po::value<int64_t>(), "Optional uint32 seed for train depth or noisy Stage 4A play")
+        ("free-camera", po::bool_switch(&config.free_camera), "Start Stage 4A with a free viewer camera")
         ("scene,s", po::value<std::filesystem::path>(&config.robot_scene), "Absolute scene or path relative to mujoco/scenes/<robot>/")
     ;
 
@@ -102,22 +106,23 @@ inline po::variables_map helper(int argc, char** argv)
         if (config.depth_mode == "play") config.depth_delay_ms = 20.;
         else if (config.depth_mode == "train") {
             if (config.depth_config.empty())
-                throw std::runtime_error("train requires --depth-config for a single-frame depth policy");
-            if (vm.count("depth-seed")) {
-                const auto seed = vm["depth-seed"].as<int64_t>();
-                if (seed < 0 || seed > UINT32_MAX)
-                    throw std::runtime_error("--depth-seed must be in [0, 4294967295]");
-                config.training_seed = static_cast<uint32_t>(seed);
-            } else config.training_seed = std::random_device{}();
+                throw std::runtime_error("train requires --depth-config");
         } else if (config.depth_mode != "clean")
             throw std::runtime_error("--depth-mode must be clean, play or train");
     } else config.depth_mode = config.depth_delay_ms == 20. ? "play" : "clean";
-    if (vm.count("depth-seed") && !config.training_seed)
-        throw std::runtime_error("--depth-seed requires --depth-mode train");
     if (!config.depth_config.empty()) {
         config.depth_deploy = YAML::LoadFile(config.depth_config.string());
-        if (config.training_seed && config.depth_deploy["policy_contract"]["proprio_dim"].as<int>(0) != 96)
-            throw std::runtime_error("train requires a single-frame depth policy");
+        const auto contract = config.depth_deploy["policy_contract"];
+        config.stage4a = contract && contract["format"].as<std::string>("") == "stage4a_onnx";
+        if (config.stage4a) {
+            const auto camera = config.depth_deploy["depth_camera"];
+            if (contract["proprio_dim"].as<int>() != 468 ||
+                (camera["depth_dr"] && camera["depth_dr"]["enabled"].as<bool>(false)))
+                throw std::runtime_error("Stage 4A requires 468D proprioception and no PPO depth_dr");
+            if (config.depth_mode == "play")
+                config.depth_delay_ms = 1000.*camera["play_delay_s"].as<double>();
+        } else if (config.depth_mode == "train" && (!contract || contract["proprio_dim"].as<int>(0) != 96))
+            throw std::runtime_error("train requires a single-frame depth policy or Stage 4A");
         config.effort_limits = config.depth_deploy["effort_limits"].as<std::vector<double>>();
         config.velocity_limits = config.depth_deploy["velocity_limits"].as<std::vector<double>>();
         if (config.effort_limits.size()!=29 || config.velocity_limits.size()!=29)
@@ -127,6 +132,21 @@ inline po::variables_map helper(int argc, char** argv)
                 !std::isfinite(config.velocity_limits[i]) || config.velocity_limits[i]<=0)
                 throw std::runtime_error("Invalid climb torque or velocity limits");
     }
+    bool noisy = config.depth_mode == "train";
+    if (vm.count("depth-noise")) {
+        const auto noise = vm["depth-noise"].as<std::string>();
+        if (!config.stage4a || config.depth_mode != "play" || (noise != "on" && noise != "off"))
+            throw std::runtime_error("--depth-noise on|off requires Stage 4A play");
+        noisy = noise == "on";
+    }
+    if (vm.count("depth-seed")) {
+        if (!noisy)
+            throw std::runtime_error("--depth-seed requires train or noisy Stage 4A play");
+        const auto seed = vm["depth-seed"].as<int64_t>();
+        if (seed < 0 || seed > UINT32_MAX)
+            throw std::runtime_error("--depth-seed must be in [0, 4294967295]");
+        config.depth_seed = static_cast<uint32_t>(seed);
+    } else if (noisy) config.depth_seed = std::random_device{}();
     return vm;
 }
 

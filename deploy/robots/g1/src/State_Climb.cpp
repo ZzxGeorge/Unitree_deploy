@@ -1,4 +1,5 @@
 #include "State_Climb.h"
+#include "Stage4APolicy.h"
 #include "unitree_articulation.h"
 #include "isaaclab/envs/mdp/observations/observations.h"
 #include "isaaclab/envs/mdp/actions/joint_actions.h"
@@ -52,12 +53,22 @@ State_Climb::State_Climb(int state, std::string name) : FSMState(state,name) {
         throw std::runtime_error("Invalid simulation control timing recovery limits");
     max_control_lateness_ms_=static_cast<uint32_t>(std::lround(max_lateness*1000));
     max_skipped_steps_per_second_=static_cast<unsigned>(max_skipped);
-    auto policy=std::make_unique<climb::DepthPolicy>(dir/"exported",*depth_,timeout_,
-        deploy["policy_contract"] ? deploy["policy_contract"]["proprio_dim"].as<std::size_t>() : 0);
-    if (deploy["policy_contract"]) {
-        const auto contract=deploy["policy_contract"];
-        if (contract["observation_dim"].as<std::size_t>()!=policy->observation_dim() ||
-            contract["feature_dim"].as<int>()!=64 || contract["action_dim"].as<int>()!=29)
+    const auto contract=deploy["policy_contract"];
+    const bool stage4a=contract && contract["format"].as<std::string>("")=="stage4a_onnx";
+    std::unique_ptr<climb::DepthPolicyBase> policy;
+    if (stage4a) {
+        // Keep manual speed tuning in the profile, outside the hashed export.
+        if (cfg["keyboard"]) {
+            auto keys=env_->cfg["commands"]["base_velocity"]["keyboard"];
+            for (const auto& entry:cfg["keyboard"])
+                keys[entry.first.as<std::string>()]=entry.second.as<float>();
+        }
+        policy=std::make_unique<climb::Stage4APolicy>(dir/"exported",*depth_,timeout_,*env_);
+    } else {
+        policy=std::make_unique<climb::DepthPolicy>(dir/"exported",*depth_,timeout_,
+            contract ? contract["proprio_dim"].as<std::size_t>() : 0);
+        if (contract && (contract["observation_dim"].as<std::size_t>()!=policy->observation_dim() ||
+            contract["feature_dim"].as<int>()!=64 || contract["action_dim"].as<int>()!=29))
             throw std::runtime_error("Configured depth policy contract differs from actual ONNX");
     }
     policy_=policy.get(); env_->alg=std::move(policy);
@@ -68,8 +79,8 @@ State_Climb::State_Climb(int state, std::string name) : FSMState(state,name) {
             spdlog::warn("Climb: depth stream timed out after {} s; switching to Passive", timeout_);
             return true;
         }, FSMStringMap.right.at("Passive")});
-    spdlog::info("Climb: 50 Hz, {}-D proprio, {}-D normalizer, 4 depth frames, sim clock={}, allow slow simulation={}, port {}",
-        policy_->proprio_dim(),policy_->observation_dim(),use_sim_time_,allow_slow_simulation_,
+    spdlog::info("Climb: {}, 50 Hz, {}-D proprio, {}-D observation, 4 depth frames, sim clock={}, allow slow simulation={}, port {}",
+        stage4a ? "Stage 4A" : "split ONNX",policy_->proprio_dim(),policy_->observation_dim(),use_sim_time_,allow_slow_simulation_,
         cfg["depth"]["port"].as<int>(15151));
 }
 
@@ -167,6 +178,9 @@ void State_Climb::enter() {
                 auto frame=use_sim_time_ ? depth_->latest_at(tick*.001) : depth_->latest();
                 if(frame.pixels.empty()) throw std::runtime_error("No arrived depth frame at this control timestamp");
                 if(session && frame.session!=session) {
+                    // The reset UDP image can beat the reset DDS tick. Keep the
+                    // previous session until the clock can consume the new one.
+                    if (use_sim_time_ && frame.simulation_time==0. && tick>period_ms) continue;
                     env_->reset(); policy_->reset_history();
                 }
                 session=frame.session;
@@ -207,8 +221,7 @@ void State_Climb::enter() {
 void State_Climb::run() {
     last_inference_s=env_->last_inference_s.load(std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(target_mutex_);
-    for(std::size_t i=0;i<target_.size();++i)
-        lowcmd->msg_.motor_cmd()[static_cast<int>(env_->robot->data.joint_ids_map[i])].q()=target_[i];
+    climb::write_motor_targets(*lowcmd,env_->robot->data.joint_ids_map,target_);
 }
 
 void State_Climb::exit() { running_=false; if(policy_thread_.joinable()) policy_thread_.join(); }

@@ -1,0 +1,156 @@
+seed: 42
+device: cuda:0
+num_steps_per_env: 24
+max_iterations: 30000
+ckpt_manipulator: null
+policy:
+  class_name: EncoderActorCritic
+  init_noise_std: 0.05
+  actor_hidden_dims:
+  - 256
+  - 128
+  - 128
+  critic_hidden_dims:
+  - 128
+  - 128
+  activation: elu
+  encoder_configs:
+    depth:
+      class_name: Conv2dHeadModel
+      component_names:
+      - depth_image
+      output_size: 64
+      takeout_input_components: true
+      channels:
+      - 16
+      - 32
+      - 64
+      kernel_sizes:
+      - 3
+      - 3
+      - 3
+      strides:
+      - 2
+      - 2
+      - 2
+      hidden_sizes: []
+      paddings:
+      - 1
+      - 1
+      - 1
+      nonlinearity: ELU
+      use_maxpool: false
+      use_global_avg_pool: false
+  critic_encoder_configs: null
+algorithm:
+  class_name: ComposableDepthDagger
+  value_loss_coef: 0.0
+  use_clipped_value_loss: false
+  clip_param: 0.2
+  entropy_coef: 0.0
+  num_learning_epochs: 4
+  num_mini_batches: 4
+  learning_rate: 0.0003
+  optimizer_class_name: Adam
+  schedule: fixed
+  gamma: 0.99
+  lam: 0.95
+  advantage_mixing_weights: 1.0
+  desired_kl: null
+  max_grad_norm: 1.0
+  clip_min_std: 1.0e-12
+  student_obs_dim: 6612
+  student_obs_schema:
+  - - velocity_command
+    - 3
+  - - projected_gravity
+    - 15
+  - - base_ang_vel
+    - 15
+  - - joint_pos_rel
+    - 145
+  - - joint_vel
+    - 145
+  - - last_action
+    - 145
+  - - depth_image
+    - 6144
+  route_obs_group: teacher_route
+  valid_mask_obs_group: teacher_valid_mask
+  loss_weight_obs_group: null
+  rollout_mode: teacher_rollin
+  teacher_rollin_start_prob: 1.0
+  teacher_rollin_end_prob: 0.0
+  teacher_rollin_decay_iterations: 2000
+  policy_normalizer_mode: fresh_trainable
+  student_init_checkpoint: null
+  buffer_dilation_ratio: 1.0
+  teachers:
+  - name: c2
+    route_id: 0
+    checkpoint: logs/instinct_rl/g1_composable_stage3_v33c2_ppo_995d/20261229_192738_Stage3V33C2_995D_finetune/model_3000.pt
+    obs_group: teacher
+    expected_obs_dim: 995
+    expected_action_dim: 29
+    require_normalizer: true
+  camera_metadata:
+    depth_camera:
+      source_width: 848
+      source_height: 480
+      fx: 446.80277311912806
+      fy: 432.97146126514167
+      ppx: 423.5
+      ppy: 239.5
+      distortion_coeffs: !!python/tuple
+      - 0.0
+      - 0.0
+      - 0.0
+      - 0.0
+      - 0.0
+      render_width: 48
+      render_height: 32
+      delay_range_s: !!python/tuple
+      - 0.0
+      - 0.04
+      delay_jitter_s: 0.005
+      frame_drop_prob: 0.01
+      play_delay_s: 0.02
+      randomize_capture_phase: true
+    depth_taps:
+    - 12
+    - 6
+    - 2
+    - 0
+    depth_update_period_s: 0.03333333333333333
+    depth_near_m: 0.3
+    depth_far_m: 3.0
+    depth_position: !!python/tuple
+    - 0.0576235
+    - 0.01753
+    - 0.42987
+    depth_optical_quaternion_wxyz: !!python/tuple
+    - -0.2557071857487173
+    - 0.6592524821011074
+    - -0.6592524821011074
+    - 0.2557071857487173
+    depth_noise_std_m: 0.01
+    depth_dropout_prob: 0.01
+    depth_frame: torso_link
+    depth_type: distance_to_image_plane
+save_interval: 250
+log_interval: 1
+experiment_name: g1_composable_stage4a_depth_dagger_6612d
+run_name: d435i
+logger: wandb
+wandb_project: G1_Stage4
+resume: false
+load_run: null
+load_checkpoint: model_.*.pt
+normalizers:
+  policy:
+    class_name: EmpiricalNormalizationWithPassthrough
+    passthrough_slices:
+    - - 468
+      - 6612
+requires_teacher_checkpoint: true
+init_at_random_ep_len: false

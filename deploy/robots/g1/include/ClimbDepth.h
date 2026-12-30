@@ -117,11 +117,44 @@ private:
     std::deque<DepthFrame> frames_;
 };
 
-class DepthPolicy : public isaaclab::Algorithms {
+// The simulator clock selects exactly one delivered depth frame per policy step.
+// Backends own only their history layout and inference, not the clock or UDP thread.
+class DepthPolicyBase : public isaaclab::Algorithms {
+public:
+    DepthPolicyBase(DepthReceiver& receiver, double timeout) : receiver_(receiver), timeout_(timeout) {}
+    virtual std::size_t proprio_dim() const = 0;
+    virtual std::size_t observation_dim() const = 0;
+    virtual void hold_control_steps(std::size_t count) = 0;
+    void use_frame(DepthFrame frame) { control_frame_=std::move(frame); }
+    void reset_history() {
+        control_frame_=DepthFrame{};
+        session_=0;
+        clear_frames();
+    }
+protected:
+    virtual void clear_frames() = 0;
+    DepthFrame take_frame() {
+        auto frame=control_frame_.pixels.empty() ? receiver_.latest() : std::move(control_frame_);
+        control_frame_=DepthFrame{};
+        if (frame.pixels.size()!=kPixels ||
+            std::chrono::duration<double>(std::chrono::steady_clock::now()-frame.received).count()>timeout_)
+            throw std::runtime_error("Depth image unavailable or stale");
+        if (session_ && session_!=frame.session) clear_frames();
+        session_=frame.session;
+        return frame;
+    }
+private:
+    DepthReceiver& receiver_;
+    double timeout_;
+    uint64_t session_=0;
+    DepthFrame control_frame_;
+};
+
+class DepthPolicy : public DepthPolicyBase {
 public:
     DepthPolicy(const std::filesystem::path& exported,DepthReceiver& receiver,double timeout,
                 std::size_t configured_proprio=0)
-        : receiver_(receiver),timeout_(timeout),cnn_((exported/"0-depth.onnx").string(),1),
+        : DepthPolicyBase(receiver,timeout),cnn_((exported/"0-depth.onnx").string(),1),
           actor_((exported/"actor.onnx").string(),1) {
         cnn_.require_interface({1,4,32,48},{1,64});
         const auto& input=actor_.single_input_shape();
@@ -157,14 +190,12 @@ public:
                 throw std::runtime_error("Normalizer mask or values differ from policy contract");
         }
     }
-    std::size_t proprio_dim() const { return proprio_dim_; }
-    std::size_t observation_dim() const { return observation_dim_; }
-    void reset_history() { history_.clear();session_=0;control_frame_=DepthFrame{}; }
-    void use_frame(DepthFrame frame) { control_frame_=std::move(frame); }
+    std::size_t proprio_dim() const override { return proprio_dim_; }
+    std::size_t observation_dim() const override { return observation_dim_; }
     // During a bounded scheduling overrun the previous action was held. Repeat
     // the last observed image for those control slots; do not invent old states
     // or run several actor calls on the same current observation.
-    void hold_control_steps(std::size_t count) {
+    void hold_control_steps(std::size_t count) override {
         if (history_.empty()) return;
         const auto held=history_.back();
         for(std::size_t i=0;i<std::min(count,kHistory);++i) {
@@ -174,13 +205,7 @@ public:
     std::vector<float> act(std::unordered_map<std::string,std::vector<float>> obs) override {
         auto proprio=obs.at("proprio");
         if (proprio.size()!=proprio_dim_) throw std::runtime_error("Depth proprio observation width mismatch");
-        auto frame=control_frame_.pixels.empty() ? receiver_.latest() : std::move(control_frame_);
-        control_frame_=DepthFrame{};
-        if (frame.pixels.size()!=kPixels ||
-            std::chrono::duration<double>(std::chrono::steady_clock::now()-frame.received).count()>timeout_)
-            throw std::runtime_error("Depth image unavailable or stale");
-        if (session_ && session_!=frame.session) reset_history();
-        session_=frame.session;
+        auto frame=take_frame();
         if (history_.empty()) history_.assign(kHistory,frame.pixels);
         else {history_.pop_front();history_.push_back(frame.pixels);}
         std::vector<float> depth;depth.reserve(kHistory*kPixels);
@@ -201,14 +226,11 @@ public:
         return result;
     }
 private:
-    DepthReceiver& receiver_;
-    double timeout_;
+    void clear_frames() override { history_.clear(); }
     isaaclab::OrtRunner cnn_,actor_;
     std::size_t proprio_dim_=0,observation_dim_=0;
     float eps_=0;
     std::vector<float> mean_,std_;
     std::deque<std::vector<float>> history_;
-    uint64_t session_=0;
-    DepthFrame control_frame_;
 };
 }

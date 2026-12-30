@@ -23,7 +23,8 @@ public:
     // No settings retains the legacy direct projection / 25 Hz stream.
     ClimbDepthPublisher(const mjModel* model, const std::string& host="127.0.0.1",
                         int port=15151, YAML::Node settings=YAML::Node(), double delay_s=0.,
-                        bool check_only=false, std::optional<uint32_t> training_seed=std::nullopt)
+                        bool check_only=false, std::optional<uint32_t> noise_seed=std::nullopt,
+                        bool randomize_timing=true)
         : model_(model), delay_s_(delay_s) {
         camera_ = mj_name2id(model, mjOBJ_CAMERA, "climb_depth");
         if (camera_ < 0) throw std::runtime_error("Scene has no climb_depth camera");
@@ -50,11 +51,13 @@ public:
         } else {
             prepare_legacy_rays();
         }
-        if (training_seed) {
-            if (!proxy || delay_s_ != 0.)
-                throw std::invalid_argument("Train depth requires proxy settings without fixed delay");
-            noise_.emplace(settings, *training_seed);
-            timing_.emplace(settings, *training_seed, period_);
+        if (noise_seed) {
+            if (!proxy || (randomize_timing && delay_s_ != 0.))
+                throw std::invalid_argument("Noisy depth requires proxy settings; only play permits fixed delay");
+            // A noisy play run draws only from the image RNG. The independent
+            // train clock, including its first random phase, is never created.
+            noise_.emplace(settings, *noise_seed);
+            if (randomize_timing) timing_.emplace(settings, *noise_seed, period_);
         }
         const uint16_t endian = 1;
         if (*reinterpret_cast<const unsigned char*>(&endian) != 1)
@@ -177,7 +180,8 @@ private:
         std::array<float,1536> pixels{};
         const mjtNum* position=data->cam_xpos+3*camera_;
         const mjtNum* rotation=data->cam_xmat+9*camera_;
-        // Visible robot meshes and scene. Collision-only group 0 is excluded.
+        // Group 1 includes the robot itself, 2 includes floor and platforms.
+        // Exclude the invisible collision proxies in group 3.
         const mjtByte groups[6]={0,1,1,0,0,0};
         for (int i=0;i<1536;++i) {
             const auto& ray=rays_[i];

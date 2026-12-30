@@ -4,6 +4,7 @@
 #pragma once
 
 #include "isaaclab/devices/keyboard/keyboard.h"
+#include "isaaclab/devices/keyboard/velocity_keys.h"
 #include "isaaclab/envs/manager_based_rl_env.h"
 
 namespace isaaclab
@@ -112,17 +113,13 @@ REGISTER_OBSERVATION(last_action)
 inline std::vector<float> velocity_command_target(ManagerBasedRLEnv* env, YAML::Node params)
 {
     std::vector<float> obs(3);
-    const auto cfg = env->cfg["commands"]["base_velocity"]["ranges"];
+    const auto command = env->cfg["commands"]["base_velocity"];
+    const auto cfg = command["ranges"];
 
     if(auto keyboard = env->robot->data.keyboard)
     {
-        const std::string key = keyboard->key();
-        if(key == "w") { obs[0] = cfg["lin_vel_x"][1].as<float>(); return obs; }
-        if(key == "s") { obs[0] = cfg["lin_vel_x"][0].as<float>(); return obs; }
-        if(key == "a") { obs[1] = cfg["lin_vel_y"][1].as<float>(); return obs; }
-        if(key == "d") { obs[1] = cfg["lin_vel_y"][0].as<float>(); return obs; }
-        if(key == "q") { obs[2] = cfg["ang_vel_z"][1].as<float>(); return obs; }
-        if(key == "e") { obs[2] = cfg["ang_vel_z"][0].as<float>(); return obs; }
+        const auto held = keyboard->velocity_keys();
+        if (held) return g1keys::velocity(held, command);
     }
 
     auto & joystick = env->robot->data.joystick;
@@ -140,6 +137,7 @@ REGISTER_OBSERVATION(velocity_commands)
     const auto command_name = params["command_name"].as<std::string>("base_velocity");
     const auto acceleration_cfg = env->cfg["commands"][command_name]["max_acceleration"];
     if(!acceleration_cfg) {
+        if (auto keyboard = env->robot->data.keyboard) keyboard->remember_velocity(target);
         return target;
     }
     const auto acceleration = acceleration_cfg.as<std::vector<float>>();
@@ -156,7 +154,9 @@ REGISTER_OBSERVATION(velocity_commands)
         }
         env->velocity_command_update_step = env->episode_length;
     }
-    return {env->velocity_command.begin(), env->velocity_command.end()};
+    std::vector<float> applied(env->velocity_command.begin(), env->velocity_command.end());
+    if (auto keyboard = env->robot->data.keyboard) keyboard->remember_velocity(applied);
+    return applied;
 }
 
 REGISTER_OBSERVATION(gait_phase)

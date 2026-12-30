@@ -1,0 +1,128 @@
+# Stage 4B.1 · G1 Stage 4A 深度策略连续翻越
+
+在 Linux 图形桌面中从部署仓库根目录运行。单个 `model_7000.onnx` 连续控制平地行走、上台、台上运动和下台。没有自动对准、按距离切换技能、参考动作接管或跨箱复位。仅用于本机 Sim2Sim。
+
+## 准备 Linux 环境
+
+已有独立克隆时在该目录执行以下命令。
+
+```bash
+cd /root/gpufree-data/climb/Unitree_deploy
+git switch main
+git pull --ff-only origin main
+```
+
+首次安装时用下列命令代替上面的拉取步骤。以 Ubuntu 24.04 x86_64 为例。在系统终端操作，若 Conda 改写了库搜索路径，先退出 Conda。已有 SDK2、MuJoCo 3.11.0 完整包时可以跳过对应安装。
+
+```bash
+sudo apt update
+sudo apt install -y git curl ca-certificates build-essential cmake pkg-config \
+  libboost-program-options-dev libyaml-cpp-dev libeigen3-dev libfmt-dev \
+  libspdlog-dev zlib1g-dev libglfw3-dev python3 python3-yaml python3-venv
+
+cd /root/gpufree-data/climb
+git clone -b main https://github.com/ZzxGeorge/Unitree_deploy.git Unitree_deploy
+cd Unitree_deploy
+
+git clone https://github.com/unitreerobotics/unitree_sdk2.git ../unitree_sdk2
+git -C ../unitree_sdk2 checkout --detach 21d0a3b2c46ee48c8fdf2783becb6be3beb0a59b
+cmake -S ../unitree_sdk2 -B ../unitree_sdk2/build \
+  -DBUILD_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX=/opt/unitree_robotics
+cmake --build ../unitree_sdk2/build -j 4
+sudo cmake --install ../unitree_sdk2/build
+
+mkdir -p "$HOME/.mujoco"
+curl -fL https://github.com/google-deepmind/mujoco/releases/download/3.11.0/mujoco-3.11.0-linux-x86_64.tar.gz \
+  -o "$HOME/.mujoco/mujoco-3.11.0-linux-x86_64.tar.gz"
+tar -xzf "$HOME/.mujoco/mujoco-3.11.0-linux-x86_64.tar.gz" -C "$HOME/.mujoco"
+```
+
+### 编译、检查和启动
+
+```bash
+export MUJOCO_DIR="$HOME/.mujoco/mujoco-3.11.0"
+./g1 build -j 4
+./g1 list
+./g1 check -c config_climb_stage4a_7000.yaml --course-seed 42
+./g1 -c config_climb_stage4a_7000.yaml --course-seed 42 --dry-run
+./g1 -c config_climb_stage4a_7000.yaml --course-seed 42 --box-count 10
+```
+
+`check` 校验资产摘要，加载模型、场景和相机配置并采样深度。单图的动作数值对齐由下方的离线回归测试验证。`--dry-run` 将种子和布局路径发往 stderr，stdout 仅含可执行命令。`run` 的预检和正式进程共用一次生成的 XML 与同一个深度种子。分终端运行时用 `./g1 sim -c config_climb_stage4a_7000.yaml --course-seed 42` 和 `./g1 ctrl -c config_climb_stage4a_7000.yaml`，只给 sim 传场景与相机参数。一次运行一组进程。
+
+## 操控
+
+1. 控制器终端初始为 Passive。按 **2** 进入 FixStand，约两秒后确认站稳且窗口已有深度图，按 **3** 切到 Climb。
+2. 聚焦 **MuJoCo 主窗口**，按住 W 前进。按 E 同时右转，松 E 保持直行，单松 W 则保留转向。W+A+Q 同时前进、左移和左转。各轴反向对按抵消。全部松开后回到终端单键或手柄输入，手柄居中时目标为零。
+3. 上台、转向或下台中均可实时改令。Backspace 在同一条路线复位，需重新按键。默认观察视角跟随骨盆，启动加 `--free-camera` 可改为自由视角。
+4. 切回控制器终端，**1** 进入 Passive，**4** 进入 Velocity，**7** 进入 Recovery，Ctrl+C 结束联合进程。数字键对应 Climb 配置，平地配置仍按它自己的映射。
+
+| 轴 | 窗口按键与默认速度 | Stage 4A 范围 |
+| --- | --- | --- |
+| 前后 | W / S，±0.5 m/s | −0.7 至 1.2 m/s |
+| 左右 | A / D，±0.5 m/s | −0.7 至 0.7 m/s |
+| 偏航 | Q / E，±1.0 rad/s | −1.57 至 1.57 rad/s |
+
+默认值与 Python 播放器一致。编辑 [子配置](config/config_climb_stage4a_7000.yaml) 的 `FSM.Climb.keyboard` 可逐键调整，无需修改带摘要的策略文件。控制器在指令变化时每秒最多打印一次实际三轴输入。窗口事件通过 127.0.0.1:15152 即时发送，50 Hz 心跳补发完整状态。失焦、关窗与 Backspace 清空，断流 150 ms 释放。旧 Climb、Velocity、Recovery 使用相同输入层，沿用各自限幅和加速度设置。深度数据独立走 127.0.0.1:15151。
+
+## 深度噪声与路线对照
+
+每次选一条命令，退出后再运行下一条。
+
+```bash
+# 基线，20 ms 延迟
+./g1 -c config_climb_stage4a_7000.yaml --course-seed 42 --depth-mode play --depth-noise off
+
+# 同一路线、固定延迟，只改变像素
+./g1 -c config_climb_stage4a_7000.yaml --course-seed 42 --depth-mode play --depth-noise on --depth-seed 7
+
+# 同一路线，训练相机随机化
+./g1 -c config_climb_stage4a_7000.yaml --course-seed 42 --depth-mode train --depth-seed 7
+
+# 换随机路线，默认 play
+./g1 -c config_climb_stage4a_7000.yaml
+
+# 新随机路线，零附加延迟
+./g1 -c config_climb_stage4a_7000.yaml --depth-mode clean --box-count 6
+```
+
+- 主窗口显示已交付的最新 48×32 帧，放大至 288×192，近白远黑。图像、UDP 发送和历史读取共享同一次采集结果。复位首帧立即交付。
+- `play` 默认关闭噪声，`--depth-noise on` 每次采集加 0.01 m 高斯噪声和 1% 像素缺失，仍为 20 ms 延迟。`train` 同时启用随机采集相位、0–40 ms 基础延迟、±5 ms 抖动、1% 整帧丢失。无旧 PPO 额外模糊和异常帧。`clean` 关闭附加延迟和噪声。
+- `--depth-seed` 仅用于带噪 play 或 train。图像和时序使用不同随机数流，均独立于场景。`train` 仅切换仿真相机，未启动训练。
+
+### 路线
+
+参数位于子配置的 `simulation.course`。首箱投影近端距起点 2.5 m，相邻箱体旋转后的 X 投影净距为 2.5–3.5 m。每箱只绕世界 Z 轴转 ±10°，中心 y=0，顶面水平。默认 10 箱，`--box-count` 可覆盖。
+
+- 长度节点为 3、1.5、1、0.7128330469 m，宽度节点为 3、1.5、1.2、1.0438431501 m。标准、只变长、只变宽、同时变化的概率为 10%、15%、15%、60%。`size_mode: uniform` 让变化轴在最小值与 3 m 间连续采样。
+- 高度取最终 UP、DOWN 范围的交集 0.47–0.66 m。30% 为 0.5858430266 m，50% 在整个范围均匀采样，低端和高端各 10% 在最外侧 20% 范围抽样。
+- 训练快照的箱体摩擦为 0.5，随机化材质事件作用于机器人。手测按方案独立采样每箱 μ∈[0.5,1.0]。按 [MuJoCo 接触参数规则](https://mujoco.readthedocs.io/en/stable/modeling.html#contact-parameters) 使用高优先级箱体和 condim=3。查看每箱与不同部位首次接触的 `Course contact` 日志，对照 `configured_mu` 和实际 `friction[0]`。地面未变。
+- 每次启动在 `mujoco/scenes/g1/climb/` 生成 `scene_climb_stage4a_course.xml` 与同名 JSON，记录 seed、各箱中心、尺寸、偏航、摩擦和间距。文件不入库。复现时传回种子并保持相同箱数及配置，换路线请退出后重启。
+
+## 策略与对齐
+
+[策略目录](config/policy/climb/stage4a_7000/) 内 `exported/model_7000.onnx` 与 JSON 来自同一导出，`params/` 保留去除本机路径的训练快照和生成的部署参数。运行时无需训练仓库或教师。模型为 opset 17，动态 batch 在控制器绑定为 1，输入 `obs`，输出 `actions`。图内已有前 468 维 RMS、CNN 和 Actor。
+
+| 半开区间 | 内容 |
+| --- | --- |
+| 0–3 | 当前三轴指令 |
+| 3–18、18–33 | 骨盆重力投影、角速度，各五帧 |
+| 33–178、178–323、323–468 | 相对关节角、关节速度、上一原始动作，各五帧 |
+| 468–6612 | 四帧 32×48 光轴深度，距当前 240、120、40、0 ms |
+
+物理步长 5 ms，按 LowState.tick 每 20 ms 推理一次。本体按项从旧到新展开，D435i 以 30 Hz 采集，按 50 Hz 维护 13 个控制槽。无新图时保持，漏步补槽且不追跑推理。进入 Climb、仿真重置和相机会话改变时清空旧历史并预填首样本，上一动作归零。深度范围 0.3–3.0 m，无效点映射为 1。位姿、限幅和增益已与共用 v2 模型核对。目标角为默认角加原始动作，按策略序到 SDK 序映射一次，桥接端执行显式 PD。
+
+## 云端离线回归
+
+在 Linux 上执行。常规启动无需 Python ONNX Runtime。完整测试用 PATH 中的 python3 对齐 C++ 输出，建议用独立环境。
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install numpy PyYAML onnxruntime==1.22.0
+export MUJOCO_DIR="$HOME/.mujoco/mujoco-3.11.0"
+PATH="$PWD/.venv/bin:$PATH" ./g1 test -j 4
+```
+
+包含旧配置回归、组合键与断流、旋转净距和复现、相机噪声及保持帧测试。`stage4a_policy` 使用 21 步输入，覆盖重复帧、漏拍和复位，比较 6612 维观测、同输入 29 维动作及 SDK 关节目标。测试使用内存消息，不连接机器人。
+
+开发端仅核对了 ONNX 接口和权重存储、参数与模型映射、摘要、Python 语法和纯 XML 生成。编译、C++ 数值一致性、图形窗口、SDK2、实测接触摩擦及连续翻越表现留待 Linux 验证。

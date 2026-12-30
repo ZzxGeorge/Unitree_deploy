@@ -141,13 +141,45 @@ void check_stream(const mjModel* model, mjData* data, const YAML::Node& camera) 
                 "reset must discard pending captures and restart delivery clock");
     }
 }
+void check_stage4a_stream(const mjModel* model, mjData* data, const YAML::Node& camera) {
+    require(!camera["depth_dr"] || !camera["depth_dr"]["enabled"].as<bool>(), "unexpected PPO noise");
+    const double delay=camera["play_delay_s"].as<double>();
+    require(delay==.02, "Stage 4A play delay");
+    ClimbDepthPublisher clean(model,"127.0.0.1",15151,camera,0,true);
+    ClimbDepthPublisher play(model,"127.0.0.1",15151,camera,delay,true);
+    ClimbDepthPublisher noisy(model,"127.0.0.1",15151,camera,delay,true,7,false);
+    ClimbDepthPublisher repeat(model,"127.0.0.1",15151,camera,delay,true,7,false);
+    ClimbDepthPublisher train(model,"127.0.0.1",15151,camera,0,true,7);
+    require(noisy.base_delay()==delay && noisy.phase()==0, "noise changed timing");
+    for (int i=0; i<=40; ++i) {
+        data->time=i*.005;
+        const auto before=noisy.pixels();
+        const bool delivered=play.maybe_publish(data);
+        require(noisy.maybe_publish(data)==delivered && repeat.maybe_publish(data)==delivered,
+                "pixel noise changed delivery schedule");
+        require(noisy.pixels()==repeat.pixels(), "non-reproducible noise");
+        require(clean.maybe_publish(data)==(i==0 || i==7 || i==14 || i==20 || i==27 || i==34 || i==40),
+                "incorrect clean capture time");
+        require(delivered==(i==0 || i==11 || i==18 || i==24 || i==31 || i==38),
+                "play must add exactly 20ms except on reset");
+        if (delivered) {
+            require(play.pixels()==clean.pixels(), "clean and play differ on static pose");
+            require(noisy.pixels()!=before && noisy.pixels()!=play.pixels(), "missing fresh capture noise");
+        } else require(noisy.pixels()==before, "held image was reprocessed");
+        train.maybe_publish(data);
+        if (i==0) require(noisy.pixels()==train.pixels(), "timing RNG affected pixel noise");
+    }
+    require(noisy.captures()==7 && noisy.drops()==0, "play unexpectedly dropped frames");
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        require(argc==3,"expected deploy.yaml and scene XML");
+        const bool stage4a=argc==4 && std::string(argv[1])=="--stage4a";
+        if (stage4a) { ++argv; --argc; }
+        require(argc==3,"expected [--stage4a] deploy.yaml and scene XML");
         const auto camera=YAML::LoadFile(argv[1])["depth_camera"];
-        check_images(camera);
+        if (!stage4a) check_images(camera);
         char error[2048]{};
         std::unique_ptr<mjModel,decltype(&mj_deleteModel)> model(
             mj_loadXML(argv[2],nullptr,error,sizeof(error)),&mj_deleteModel);
@@ -155,6 +187,11 @@ int main(int argc, char** argv) {
         std::unique_ptr<mjData,decltype(&mj_deleteData)> data(mj_makeData(model.get()),&mj_deleteData);
         mj_resetDataKeyframe(model.get(),data.get(),mj_name2id(model.get(),mjOBJ_KEY,"home"));
         mj_forward(model.get(),data.get());
+        if (stage4a) {
+            check_stage4a_stream(model.get(),data.get(),camera);
+            std::cout<<"PASS Stage 4A clean/play/train, noise toggle, static pose and held frames\n";
+            return 0;
+        }
         check_stream(model.get(),data.get(),camera);
         std::cout<<"PASS depth corruption, timing, seed, UDP preview and reset\n";
     } catch(const std::exception& e) {

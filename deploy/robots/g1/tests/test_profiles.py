@@ -65,6 +65,25 @@ class Profiles(unittest.TestCase):
         self.assertEqual(sim[sim.index("--depth-delay-ms") + 1], "0")
         self.assertNotIn("--depth-mode", sim)
 
+    def test_stage4a(self):
+        profile = "config_climb_stage4a_7000.yaml"
+        fixed = ("--course-seed", "42", "--box-count", "4")
+        sim, ctrl = preview(profile, *fixed)
+        self.assertEqual(effective(ctrl[-1])["FSM"]["Climb"]["policy_dir"], "config/policy/climb/stage4a_7000")
+        self.assertIn("--require-depth", sim)
+        self.assertIn("--depth-config", sim)
+        self.assertEqual(sim[sim.index("--depth-mode")+1], "play")
+        layout = Path(sim[sim.index("-s")+1]).with_suffix(".json")
+        original = layout.read_bytes()
+        noisy, = preview(profile, "sim", *fixed, "--depth-noise", "on", "--depth-seed", "7")
+        self.assertEqual(noisy[noisy.index("--depth-noise")+1], "on")
+        self.assertEqual(noisy[noisy.index("--depth-seed")+1], "7")
+        self.assertEqual(layout.read_bytes(), original)
+        train, = preview(profile, "sim", *fixed, "--depth-mode", "train", "--depth-seed", "7")
+        self.assertEqual(train[train.index("--depth-mode")+1], "train")
+        self.assertEqual(preview(profile, "ctrl"), [ctrl])
+        self.assertEqual(layout.read_bytes(), original)
+
     def test_depth_modes(self):
         for profile, mode in [("config_climb_depth_ppo_30000.yaml", "clean"),
                               ("config_climb_v0.yaml", "play"), ("config_climb_v1.yaml", "clean")]:
@@ -134,6 +153,9 @@ class Profiles(unittest.TestCase):
             (modern, ["--depth-mode", "clean", "--depth-seed", "0"], "只适用于 train"),
             (modern, ["--depth-mode", "train", "--depth-seed", "-1"], "4294967295"),
             (modern, ["--depth-mode", "train", "--depth-seed", "4294967296"], "4294967295"),
+            (modern, ["--depth-mode", "play", "--depth-noise", "on"], "Stage 4A"),
+            ("config_climb_stage4a_7000.yaml", ["--depth-mode", "clean", "--depth-noise", "on"], "play"),
+            ("config_climb_stage4a_7000.yaml", ["--depth-seed", "7"], "带噪 play"),
         ]:
             with self.subTest(profile=profile, args=args):
                 result = subprocess.run([LAUNCHER, "-c", profile, "--dry-run", *args],

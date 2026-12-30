@@ -1,0 +1,23 @@
+extends: config_climb.yaml
+simulation:
+  scene: climb/scene_climb_stage4a.xml
+  depth_mode: play
+  course:
+    box_count: 10
+    start_distance: 2.5
+    gap: [2.5, 3.5]
+    size_mode: nodes  # nodes or uniform
+    lengths: [3.0, 1.5, 1.0, 0.7128330469]
+    widths: [3.0, 1.5, 1.2, 1.0438431501]
+    size_probabilities: [0.10, 0.15, 0.15, 0.60]  # standard, L, W, both
+    height: [0.47, 0.66]  # intersection of the final UP / DOWN ranges
+    reference_height: 0.5858430266
+    height_probabilities: [0.30, 0.50, 0.10, 0.10]  # reference, uniform, low, high
+    edge_fraction: 0.2
+    yaw_deg: [-10.0, 10.0]
+    friction: [0.5, 1.0]
+FSM:
+  Climb:
+    policy_dir: config/policy/climb/stage4a_7000
+    # Optional per-key overrides, independent of training limits and model hashes.
+    keyboard: {w: 0.5, s: -0.5, a: 0.5, d: -0.5, q: 1.0, e: -1.0}
