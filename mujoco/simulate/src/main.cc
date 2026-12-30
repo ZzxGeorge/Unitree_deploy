@@ -507,7 +507,7 @@ namespace
       if (param::config.stage4a) {
         const bool drop=sim.droploadrequest.exchange(false);
         const int reload=sim.uiloadrequest.exchange(0);
-        if (drop || reload) std::cerr << "Restart Stage 4A to load a new course. Backspace resets this one.\n";
+        if (drop || reload) std::cerr << "Restart Stage 4A to load a new course. R resets this one.\n";
       }
       if (!param::config.stage4a && sim.droploadrequest.load())
       {
@@ -843,6 +843,16 @@ void user_close_cb(GLFWwindow* window) {
 }
 
 void user_key_cb(GLFWwindow* window, int key, int scancode, int act, int mods) {
+  // Reset once per R press. Keep Space with MuJoCo and suppress its native
+  // Backspace reset, which would bypass the keyboard and depth history reset.
+  if (key == GLFW_KEY_BACKSPACE) return;
+  if (key == GLFW_KEY_R && !(mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SUPER))) {
+    if (act == GLFW_PRESS) {
+      if (window_keys) window_keys->clear();
+      reset_robot_requested.store(true);
+    }
+    return;
+  }
   if (window_keys && g1keys::bit(key)) {
     // Always release, even if a shortcut modifier was pressed after the key.
     if (act == GLFW_RELEASE) window_keys->change(g1keys::bit(key), false);
@@ -868,14 +878,8 @@ void user_key_cb(GLFWwindow* window, int key, int scancode, int act, int mods) {
         return;
       }
     }
-    if(key==GLFW_KEY_BACKSPACE) {
-      if (window_keys) window_keys->clear();
-      reset_robot_requested.store(true);
-      return;
-    }
   }
-  if (key != GLFW_KEY_BACKSPACE && adapter_key_cb)
-    adapter_key_cb(window, key, scancode, act, mods);
+  if (adapter_key_cb) adapter_key_cb(window, key, scancode, act, mods);
 }
 
 // run event loop

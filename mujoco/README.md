@@ -43,4 +43,4 @@ simulation:
 
 如需检查 PPO 30000 的随机化，把上例的 `--depth-delay-ms 20` 换成 `--depth-mode train --depth-seed 42`。也可以直接运行 `./g1 sim -c config_climb_depth_ppo_30000.yaml --depth-mode train` 启动带随机化的模拟器。详见 [深度相机模式](../deploy/robots/g1/README_CLIMB_SIM2SIM_ZH.md#深度相机模式)。
 
-MuJoCo 窗口中 `Backspace` 重置仿真。平地场景中 `9` 开关弹力带，`7` 和 `8` 调整长度。深度场景跳过弹力带。控制器状态切换按键由运行控制器的终端接收。
+MuJoCo 窗口中按 `R` 重置仿真，按空格暂停或继续。平地场景中 `9` 开关弹力带，`7` 和 `8` 调整长度。深度场景跳过弹力带。控制器状态切换按键由运行控制器的终端接收。

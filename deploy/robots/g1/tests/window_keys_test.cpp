@@ -37,7 +37,7 @@ int main() {
     if (!controller.active(window.sent_ms + 149) || controller.active(window.sent_ms + 150))
         throw std::runtime_error("Lost heartbeat did not release controls at 150 ms");
     const auto stale = window;
-    window.clear(); // same clear path as focus loss, Backspace and window close
+    window.clear(); // same clear path as focus loss, R reset and window close
     expect(0, 0, 0);
     controller.receive(stale, window.sent_ms);
     if (controller.active(window.sent_ms)) throw std::runtime_error("Replayed a pre-reset key");
