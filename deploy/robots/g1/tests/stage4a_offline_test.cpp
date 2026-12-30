@@ -12,7 +12,8 @@ std::shared_ptr<Keyboard> FSMState::keyboard;
 
 int main(int argc, char** argv) {
     try {
-        if (argc!=4) throw std::runtime_error("Usage: stage4a_offline_test POLICY_DIR samples.npy outputs.npy");
+        if (argc!=4 && argc!=6)
+            throw std::runtime_error("Usage: stage4a_offline_test POLICY_DIR samples.npy outputs.npy [NOISE_YAML SEED]");
         const std::filesystem::path folder=argv[1];
         auto cfg=YAML::LoadFile((folder/"params/deploy.yaml").string());
         const auto samples=cnpy::npy_load(argv[2]);
@@ -24,6 +25,9 @@ int main(int argc, char** argv) {
         state->msg_.imu_state().quaternion()={1,0,0,0};
         auto robot=std::make_shared<unitree::BaseArticulation<LowState_t::SharedPtr>>(state,nullptr);
         isaaclab::ManagerBasedRLEnv env(cfg,robot);
+        if (argc==6)
+            climb::enable_proprio_noise(*env.observation_manager,YAML::LoadFile(argv[4])["proprio"],
+                                         static_cast<uint32_t>(std::stoul(argv[5])));
         const auto camera=cfg["depth_camera"];
         const auto near_m=camera["near_m"].as<float>(), far_m=camera["far_m"].as<float>();
         climb::DepthReceiver receiver("127.0.0.1",0,near_m,far_m);
@@ -57,6 +61,13 @@ int main(int argc, char** argv) {
                 frame.pixels.push_back(climb::normalize_depth(row[70+j],near_m,far_m));
             policy.use_frame(std::move(frame));
             env.step();
+            for (int j=0; j<29; ++j) {
+                const auto sdk=static_cast<int>(robot->data.joint_ids_map[j]);
+                if (robot->data.joint_pos[j]!=row[12+sdk] || robot->data.joint_vel[j]!=row[41+sdk] ||
+                    state->msg_.motor_state()[sdk].q()!=row[12+sdk] ||
+                    state->msg_.motor_state()[sdk].dq()!=row[41+sdk])
+                    throw std::runtime_error("Policy observations modified joint state");
+            }
             const auto& obs=policy.last_observation();
             const auto raw=env.action_manager->action();
             LowCmd_t command;

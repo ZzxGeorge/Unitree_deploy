@@ -9,7 +9,7 @@
 *.csv -text
 **/params/env.yaml -text
 **/params/agent.yaml -text
-deploy/robots/g1/config/policy/climb/stage4a_7000/**/model_7000.json -text
-deploy/robots/g1/config/policy/climb/stage4a_7000/params/deploy.yaml -text
+deploy/robots/g1/config/policy/climb/*/exported/model_*.json -text
+deploy/robots/g1/config/policy/climb/stage*/params/deploy.yaml -text
 g1 text eol=lf
 *.sh text eol=lf

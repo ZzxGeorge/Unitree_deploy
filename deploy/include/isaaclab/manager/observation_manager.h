@@ -8,6 +8,13 @@
 #include <unordered_set>
 #include "isaaclab/manager/manager_term_cfg.h"
 #include <iostream>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <random>
+#include <stdexcept>
 
 namespace isaaclab
 {
@@ -36,23 +43,44 @@ public:
         _prapare_terms();
     }
 
+    // Per-instance, opt-in measurement noise. The registered observation
+    // functions and their underlying robot data remain unchanged.
+    void set_uniform_noise(const std::string& group, const std::map<std::string,float>& widths,
+                           uint32_t seed)
+    {
+        auto& terms = group_obs_term_cfgs_.at(group);
+        for (const auto& entry : widths) {
+            const auto& name = entry.first;
+            const float width = entry.second;
+            auto it = std::find_if(terms.begin(), terms.end(),
+                [&](const auto& t) { return t.name == name; });
+            if (it == terms.end() || !std::isfinite(width) || width < 0)
+                throw std::invalid_argument("Invalid observation noise for " + group + "." + name);
+            it->uniform_noise = width;
+            it->prefill_pending = true;
+        }
+        noise_rng_ = std::make_unique<std::mt19937>(seed);
+    }
+
     void reset()
     {
         for(auto & group : group_obs_term_cfgs_)
         {
             for(auto & term : group.second)
             {
-                term.reset(term.func(this->env, term.params));
+                // The first actual control sample fills the whole noisy history.
+                if (term.uniform_noise) term.prefill_pending = true;
+                else term.reset(term.func(this->env, term.params));
             }
         }
     }
 
-    std::unordered_map<std::string, std::vector<float>> compute()
+    std::unordered_map<std::string, std::vector<float>> compute(bool held = false)
     {
         std::unordered_map<std::string, std::vector<float>> obs_map;
         for(const auto & group : group_obs_term_cfgs_)
         {
-            const auto group_obs = compute_group(group.first);
+            const auto group_obs = compute_group(group.first, held);
             obs_map[group.first] = group_obs;
         }
         return obs_map;
@@ -60,13 +88,26 @@ public:
 
 
 
-    const std::vector<float> compute_group(const std::string& group_name)
+    const std::vector<float> compute_group(const std::string& group_name, bool held = false)
     {
         std::vector<float> obs;
         auto& group_terms = group_obs_term_cfgs_.at(group_name);
 
         for(auto & term : group_terms) {
-            term.add(term.func(this->env, term.params));
+            if (held && term.uniform_noise) {
+                if (!term.prefill_pending) term.hold_last();
+                continue;
+            }
+            auto sample = term.func(this->env, term.params);
+            if (term.uniform_noise) {
+                const float width = *term.uniform_noise;
+                std::uniform_real_distribution<float> uniform(-width, width);
+                for (auto& value : sample) value += uniform(*noise_rng_);
+            }
+            if (term.prefill_pending) {
+                term.reset(std::move(sample));
+                term.prefill_pending = false;
+            } else term.add(std::move(sample));
         }
 
         if(use_gym_history)
@@ -126,13 +167,13 @@ protected:
             /*** observation terms ***/
             const auto term_yaml_cfg = it->second;
             ObservationTermCfg term_cfg;
+            term_cfg.name = key;
             term_cfg.params = term_yaml_cfg["params"];
             term_cfg.scale_first = scale_first;
             term_cfg.history_length = term_yaml_cfg["history_length"].as<int>(1);
 
-            auto term_name = it->first.as<std::string>();
-            if(observations_map()[term_name] == nullptr) {
-                throw std::runtime_error("Observation term '" + term_name + "' is not registered.");
+            if(observations_map()[key] == nullptr) {
+                throw std::runtime_error("Observation term '" + key + "' is not registered.");
             }
 
             if(!term_yaml_cfg["scale"].IsNull()) {
@@ -141,7 +182,7 @@ protected:
             if(!term_yaml_cfg["clip"].IsNull()) {
                 term_cfg.clip = term_yaml_cfg["clip"].as<std::vector<float>>();
             }
-            term_cfg.func = observations_map()[term_name];   
+            term_cfg.func = observations_map()[key];
 
 
             auto obs = term_cfg.func(this->env, term_cfg.params);
@@ -159,6 +200,7 @@ protected:
     bool use_gym_history = false; // Manually set in the configuration file
 
 private:
+    std::unique_ptr<std::mt19937> noise_rng_;
     std::unordered_map<std::string, std::vector<ObservationTermCfg>> group_obs_term_cfgs_;
 };
 

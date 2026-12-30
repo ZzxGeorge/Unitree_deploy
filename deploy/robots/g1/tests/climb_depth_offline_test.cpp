@@ -185,6 +185,33 @@ void check_optical_z(const YAML::Node& cfg) {
     ::close(fd);mj_deleteData(data);mj_deleteModel(model);
     std::cout<<"PASS analytic optical-Z plane, proxy row orientation and self-occlusion\n";
 }
+void check_policy_preview(const mjModel* model,mjData* data,const YAML::Node& camera) {
+    climb::DepthReceiver receiver("127.0.0.1",0,.3f,3.f);
+    ClimbDepthPublisher publisher(model,"127.0.0.1",receiver.port(),camera,.02,false,7,false,true);
+    data->time=0;
+    publisher.maybe_publish(data);
+    for (int i=0;i<500 && !receiver.fresh(.5);++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto reset=receiver.latest();
+    require(!reset.pixels.empty() && reset.preview_port,"missing timed reset");
+    const auto initial=publisher.pixels();
+    for (int i=1;i<=11;++i) {
+        data->time=i*.005;
+        publisher.maybe_publish(data);
+    }
+    await_frame(receiver,1,reset.session);
+    require(receiver.latest_at(.04).sequence==0 && receiver.latest_at(.06).sequence==1,
+            "captured at 35ms but not delivered until 55ms");
+    receiver.confirm(reset);
+    require(publisher.poll_preview() && publisher.preview_pixels()==initial &&
+            publisher.preview_pixels()!=publisher.pixels(),"preview must follow inference, not latest capture");
+    receiver.confirm(receiver.latest());
+    require(publisher.poll_preview() && publisher.preview_pixels()==publisher.pixels(),"stale preview");
+    publisher.reset();
+    receiver.confirm(reset);
+    require(!publisher.poll_preview() && !publisher.has_policy_preview(),"retired camera session");
+}
+
 void check_scene(const std::filesystem::path& g1,const cnpy::npz_t* golden,
                  const std::filesystem::path& policy={}) {
     const auto folder=policy.empty() ? g1/"config/policy/climb/v2" : policy;
@@ -243,6 +270,7 @@ void check_scene(const std::filesystem::path& g1,const cnpy::npz_t* golden,
         ::close(fd);
         std::cout<<"PASS mode "<<(delay==0?"A":"B")<<" timing and reset\n";
     }
+    if (policy.empty()) check_policy_preview(model,data,cfg["depth_camera"]);
     near(climb_limited_torque(200,0,88,32),88,1e-12,"effort saturation");
     near(climb_limited_torque(20,33,88,32),0,1e-12,"speed guard");
     near(climb_limited_torque(-20,33,88,32),-20,1e-12,"braking");

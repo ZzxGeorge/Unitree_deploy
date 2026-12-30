@@ -50,6 +50,9 @@ inline std::filesystem::path proj_dir;
 inline std::filesystem::path config_dir;
 inline std::filesystem::path config_file;
 inline YAML::Node config;
+// Runtime Sim2Sim options, kept separate from FSM and exported policy YAML.
+inline uint32_t noise_seed = 0;
+inline YAML::Node proprio_noise;
 
 inline std::filesystem::path get_bin_path() {
     std::vector<char> path(1024);
@@ -222,6 +225,9 @@ inline po::variables_map helper(int argc, char** argv)
         ("log", "record log file")
         ("dump-config", "print the merged controller YAML and exit before starting DDS")
         ("network,n", po::value<std::string>()->default_value(""), "dds network interface")
+        ("obs-noise", po::value<std::string>(), "Sim2Sim observation noise: off, depth, proprio or full")
+        ("noise-seed", po::value<int64_t>(), "Sim2Sim observation noise seed (uint32)")
+        ("noise-config", po::value<std::string>(), "Sim2Sim observation noise YAML")
         ("config,c", po::value<std::string>()->default_value("config.yaml"), "controller YAML file (absolute, cwd-relative, or robot config directory)")
         ;
 
@@ -242,6 +248,27 @@ inline po::variables_map helper(int argc, char** argv)
 
     const bool dump_config = vm.count("dump-config") != 0;
     load_config_file(vm["config"].as<std::string>(), dump_config);
+    if (vm.count("obs-noise")) {
+        const auto mode = vm["obs-noise"].as<std::string>();
+        if (mode != "off" && mode != "depth" && mode != "proprio" && mode != "full")
+            throw std::invalid_argument("--obs-noise must be off, depth, proprio or full");
+        if (vm["network"].as<std::string>() != "lo")
+            throw std::invalid_argument("Observation noise is for local Sim2Sim (-n lo) only");
+        const auto seed = vm.count("noise-seed") ? vm["noise-seed"].as<int64_t>() : -1;
+        if (seed < 0 || seed > UINT32_MAX)
+            throw std::invalid_argument("Specify --noise-seed in [0,4294967295]");
+        noise_seed = static_cast<uint32_t>(seed);
+        if (mode == "proprio" || mode == "full") {
+            if (!vm.count("noise-config"))
+                throw std::invalid_argument("Proprioception noise requires --noise-config");
+            proprio_noise = YAML::LoadFile(vm["noise-config"].as<std::string>())["proprio"];
+            if (!proprio_noise.IsMap())
+                throw std::invalid_argument("Missing proprio section in --noise-config");
+        }
+        if (!dump_config) spdlog::info("Controller obs-noise={} noise-seed={}", mode, noise_seed);
+    } else if (vm.count("noise-seed") || vm.count("noise-config")) {
+        throw std::invalid_argument("--noise-seed and --noise-config require --obs-noise");
+    }
     if (dump_config) {
         YAML::Emitter out;
         detail::emit_config(out, config);

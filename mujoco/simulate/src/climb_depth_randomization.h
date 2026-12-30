@@ -1,6 +1,7 @@
 #pragma once
 
 #include "climb_camera_geometry.h"
+#include <mujoco/mujoco.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -12,6 +13,54 @@
 
 namespace climb {
 using DepthPixels = std::array<float, depth_pixels>;
+
+// Keep camera calibration and the policy manifest immutable. Only these sensor
+// parameters can be replaced by the shared observation-noise profile.
+inline YAML::Node randomized_camera(const YAML::Node& camera, const YAML::Node& depth) {
+    auto cfg = YAML::Clone(camera);
+    for (const char* key : {"noise_std_m", "dropout_prob", "depth_dr", "randomize_capture_phase",
+                            "delay_range_s", "delay_jitter_s", "frame_drop_prob"})
+        cfg[key] = depth[key];
+    return cfg;
+}
+
+struct MountOffset {
+    std::array<double,3> xyz{}, rpy_deg{};
+};
+
+// Call once on the freshly loaded model, after nominal calibration validation
+// and before mj_forward. mj_resetData only resets data, not this installation.
+inline MountOffset randomize_mount(mjModel* model, int camera, const YAML::Node& cfg, uint32_t seed) {
+    std::mt19937 rng(seed ^ 0xc2b2ae35u);  // independent of pixels, timing and proprioception
+    const auto sample = [&](const YAML::Node& limits) {
+        if (!limits.IsSequence() || limits.size()!=3)
+            throw std::invalid_argument("Expected three camera mount half-ranges");
+        std::array<double,3> result{};
+        for (int i=0; i<3; ++i) {
+            const double limit=limits[i].as<double>();
+            if (!std::isfinite(limit) || limit<0) throw std::invalid_argument("Invalid camera mount range");
+            result[i]=std::uniform_real_distribution<double>(-limit,limit)(rng);
+        }
+        return result;
+    };
+    const MountOffset delta{sample(cfg["xyz_m"]),sample(cfg["rpy_deg"])};
+    for (int i=0; i<3; ++i) model->cam_pos[3*camera+i]+=delta.xyz[i];
+    // stage5a_sensors.install_camera: intrinsic ZYX in D435 link axes.
+    // Link forward/left/up are -Z/-X/+Y in the MuJoCo and USD camera frames.
+    const double half_rad=std::acos(-1.)/360.;
+    const auto [r,p,y]=delta.rpy_deg;
+    const double cr=std::cos(r*half_rad), sr=std::sin(r*half_rad);
+    const double cp=std::cos(p*half_rad), sp=std::sin(p*half_rad);
+    const double cy=std::cos(y*half_rad), sy=std::sin(y*half_rad);
+    const mjtNum dq[4]={cr*cp*cy+sr*sp*sy, -(cr*sp*cy+sr*cp*sy),
+                         cr*cp*sy-sr*sp*cy, -(sr*cp*cy-cr*sp*sy)};
+    mjtNum result[4];
+    auto* q=model->cam_quat+4*camera;
+    mju_mulQuat(result,q,dq);
+    mju_normalize4(result);
+    std::copy_n(result,4,q);
+    return delta;
+}
 
 inline double depth_probability(const YAML::Node& cfg, const char* name) {
     const double p = cfg[name].as<double>();

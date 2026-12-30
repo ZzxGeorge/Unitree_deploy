@@ -7,6 +7,9 @@
 #include <vector>
 #include <functional>
 #include <numeric>
+#include <optional>
+#include <string>
+#include <algorithm>
 
 namespace isaaclab
 {
@@ -17,6 +20,9 @@ using ObsFunc = std::function<std::vector<float>(ManagerBasedRLEnv*, YAML::Node)
 
 struct ObservationTermCfg
 {
+    std::string name;
+    std::optional<float> uniform_noise;
+    bool prefill_pending = false;
     YAML::Node params;
     ObsFunc func;
     std::vector<float> clip;
@@ -27,6 +33,14 @@ struct ObservationTermCfg
     void reset(std::vector<float> obs)
     {
         for(int i(0); i < history_length; ++i) add(obs);
+    }
+
+    // A skipped control slot reuses the previous measurement, including its
+    // noise, clipping and scale. Do not sample a new sensor value here.
+    void hold_last()
+    {
+        buff_.push_back(buff_.back());
+        buff_.pop_front();
     }
 
     void add(std::vector<float> obs)

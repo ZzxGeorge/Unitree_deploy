@@ -5,6 +5,18 @@
 
 namespace climb {
 
+// Only the four current sensor terms are perturbed, before history and the
+// ONNX graph's internal RMS. The deployed velocity term is called joint_vel_rel.
+inline void enable_proprio_noise(isaaclab::ObservationManager& observations,
+                                const YAML::Node& cfg, uint32_t seed) {
+    observations.set_uniform_noise("proprio", {
+        {"projected_gravity", cfg["projected_gravity"].as<float>()},
+        {"base_ang_vel", cfg["base_ang_vel"].as<float>()},
+        {"joint_pos_rel", cfg["joint_pos_rel"].as<float>()},
+        {"joint_vel_rel", cfg["joint_vel"].as<float>()},
+    }, seed ^ 0x85ebca6bu);
+}
+
 // Only the depth pixels are preprocessed on the host. The single ONNX graph
 // contains the 468-D running statistics, four-frame CNN and deterministic actor.
 class Stage4APolicy final : public DepthPolicyBase {
@@ -44,7 +56,7 @@ public:
         // The robot cache still contains the previous sample and the action
         // manager still holds the last raw action. No sensor read or ONNX run.
         for (std::size_t i=0; i<count; ++i) {
-            observations_.compute();
+            observations_.compute(/*held=*/true);
             if (filled_) {
                 const auto previous=head_;
                 head_=(head_+1)%slots_.size();
@@ -81,6 +93,7 @@ public:
         session_->Run(Ort::RunOptions{nullptr},&input_name,&input,1,&output_name,&output,1);
         if (!std::all_of(result.begin(),result.end(),[](float x){return std::isfinite(x);}))
             throw std::runtime_error("Non-finite Stage 4A action");
+        receiver_.confirm(frame);
         std::lock_guard<std::mutex> lock(act_mtx_);
         action=result;
         return result;

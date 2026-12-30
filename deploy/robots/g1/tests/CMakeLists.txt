@@ -42,12 +42,13 @@ if(MUJOCO_DIR)
 
     add_executable(depth_randomization_test depth_randomization_test.cpp)
     target_include_directories(depth_randomization_test PRIVATE
-        ${DEPLOY_DIR}/../mujoco ${MUJOCO_DIR}/include)
+        ${DEPLOY_DIR}/include ${DEPLOY_DIR}/../mujoco ${MUJOCO_DIR}/include)
     target_link_libraries(depth_randomization_test PRIVATE PkgConfig::G1_DEPS ${MUJOCO_DIR}/lib/libmujoco.so)
     add_test(NAME depth_randomization COMMAND depth_randomization_test
         ${G1_DIR}/config/policy/climb/depth_ppo_30000/params/deploy.yaml
         ${DEPLOY_DIR}/../mujoco/scenes/g1/climb/scene_climb_v2.xml)
     add_test(NAME stage4a_depth COMMAND depth_randomization_test --stage4a
         ${G1_DIR}/config/policy/climb/stage4a_7000/params/deploy.yaml
-        ${DEPLOY_DIR}/../mujoco/scenes/g1/climb/scene_climb_stage4a.xml)
+        ${DEPLOY_DIR}/../mujoco/scenes/g1/climb/scene_climb_stage4a.xml
+        ${DEPLOY_DIR}/../mujoco/simulate/observation_noise.yaml)
 endif()

@@ -274,6 +274,31 @@ namespace
 
   //------------------------------------------- simulation -------------------------------------------
 
+  void PrepareClimbCamera(mjModel* model)
+  {
+    const auto& cfg=param::config;
+    if (!cfg.depth_deploy.IsMap()) return;
+    validate_climb_model(model, cfg.depth_deploy);
+    if (cfg.obs_noise.empty()) return;
+    const int id=mj_name2id(model,mjOBJ_CAMERA,"climb_depth");
+    if (id<0) throw std::runtime_error("Missing climb_depth camera");
+    climb::MountOffset offset;
+    if (cfg.depth_seed)
+      offset=climb::randomize_mount(model,id,cfg.sensor_settings["mount"],*cfg.noise_seed);
+    const auto* xyz=model->cam_pos+3*id;
+    const auto* q=model->cam_quat+4*id;
+    std::cout << "Observation noise=" << cfg.obs_noise << " seed=" << *cfg.noise_seed
+              << " | camera delta_xyz_m=" << offset.xyz[0] << "," << offset.xyz[1] << "," << offset.xyz[2]
+              << " delta_rpy_deg=" << offset.rpy_deg[0] << "," << offset.rpy_deg[1] << "," << offset.rpy_deg[2]
+              << " | torso xyz_m=" << xyz[0] << "," << xyz[1] << "," << xyz[2]
+              << " quat_wxyz=" << q[0] << "," << q[1] << "," << q[2] << "," << q[3] << std::endl;
+    if (cfg.depth_seed)
+      std::cout << "Depth DR 30 Hz, 0.3-3 m, taps [12,6,2,0] at 50 Hz\n"
+                << cfg.sensor_settings["depth"] << "\nMount limits\n" << cfg.sensor_settings["mount"] << std::endl;
+    if (cfg.obs_noise=="full" || cfg.obs_noise=="proprio")
+      std::cout << "Proprio half-ranges\n" << cfg.sensor_settings["proprio"] << std::endl;
+  }
+
   mjModel *LoadModel(const char *file, mj::Simulate &sim)
   {
     // this copy is needed so that the mju::strlen call below compiles
@@ -329,6 +354,7 @@ namespace
       sim.run = 0;
     }
 
+    PrepareClimbCamera(mnew);
     return mnew;
   }
 
@@ -359,15 +385,16 @@ namespace
     }
     YAML::Node settings;
     if (param::config.depth_deploy.IsMap()) {
-      validate_climb_model(model, param::config.depth_deploy);
-      settings=param::config.depth_deploy["depth_camera"];
+      const auto camera=param::config.depth_deploy["depth_camera"];
+      settings=param::config.noise_seed && param::config.depth_seed
+          ? climb::randomized_camera(camera,param::config.sensor_settings["depth"]) : camera;
       if (!settings.IsMap() || settings["projection"].as<std::string>("")!="training_proxy_remap")
         throw std::runtime_error("--depth-config requires depth_camera.projection=training_proxy_remap");
     }
     const auto seed=param::config.depth_seed;
     const bool train=param::config.depth_mode=="train";
     auto publisher=std::make_unique<ClimbDepthPublisher>(model,"127.0.0.1",15151,settings,
-        param::config.depth_delay_ms*.001,check_only,seed,train);
+        param::config.depth_delay_ms*.001,check_only,seed,train,!param::config.obs_noise.empty());
     if (!check_only)
       std::cout << "Publishing climb depth to 127.0.0.1:15151" << std::endl;
     std::cout << "Depth mode = " << param::config.depth_mode << " | noise=" << (seed?"on":"off") << std::endl;
@@ -406,6 +433,7 @@ namespace
       throw std::runtime_error("Unable to load " + path.string() + ": " + error);
     if (error[0])
       std::cerr << "MuJoCo compiler warning: " << error << '\n';
+    PrepareClimbCamera(model.get());
     std::unique_ptr<mjData, decltype(&mj_deleteData)> data(mj_makeData(model.get()), &mj_deleteData);
     if (!data)
       throw std::runtime_error("Unable to allocate MuJoCo data");
@@ -452,8 +480,9 @@ namespace
         param::config.depth_deploy["sim2sim"]["use_sim_time"].as<bool>(false);
     bool preview_pending = depth_publisher && depth_publisher->maybe_publish(d);
     const auto refresh_preview = [&] {
+      if (depth_publisher && depth_publisher->poll_preview()) preview_pending=true;
       if (!depth_publisher || !preview_pending || sim.newimagerequest.load()!=0) return;
-      // Keep only the latest delivered frame, including an immediate reset.
+      // Show the controller-confirmed frame when available.
       sim.user_images_new_.clear();
       sim.user_images_new_.emplace_back(mjrRect{350,20,288,192},depth_publisher->preview());
       sim.newimagerequest.store(1);
@@ -462,8 +491,10 @@ namespace
         sim.user_texts_new_.clear();
         const std::string title = param::config.depth_deploy.IsMap()
             ? "Policy depth 48 x 32 | 30 Hz | proxy remap" : "Policy depth 48 x 32 | 25 Hz";
-        sim.user_texts_new_.emplace_back(mjFONT_NORMAL, mjGRID_TOPRIGHT,
-            title + " | " + param::config.depth_mode + (param::config.depth_seed?" | noise on":" | noise off"),
+        const auto label=param::config.obs_noise.empty()
+            ? param::config.depth_mode + (param::config.depth_seed?" | noise on":" | noise off")
+            : "obs-noise " + param::config.obs_noise + (depth_publisher->has_policy_preview()?" | ONNX":" | delivered");
+        sim.user_texts_new_.emplace_back(mjFONT_NORMAL, mjGRID_TOPRIGHT, title + " | " + label,
             "0.3 m white / 3.0 m or invalid black");
         sim.newtextrequest.store(1);
       }

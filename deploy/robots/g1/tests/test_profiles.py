@@ -84,6 +84,37 @@ class Profiles(unittest.TestCase):
         self.assertEqual(preview(profile, "ctrl"), [ctrl])
         self.assertEqual(layout.read_bytes(), original)
 
+    def test_observation_noise(self):
+        profile = "config_climb_stage4a_7000.yaml"
+        terrain = ("--course-seed", "42")
+        sim, _ = preview(profile, *terrain)
+        layout = Path(sim[sim.index("-s")+1]).with_suffix(".json")
+        expected = layout.read_bytes()
+        for mode in ("off", "depth", "proprio", "full"):
+            opts = ("--obs-noise", mode, "--noise-seed", "7")
+            sim, ctrl = preview(profile, *terrain, *opts)
+            self.assertEqual(preview(profile, "sim", *terrain, *opts), [sim])
+            self.assertEqual(preview(profile, "ctrl", *opts), [ctrl])
+            for cmd in (sim, ctrl):
+                self.assertEqual(cmd[cmd.index("--obs-noise")+1], mode)
+                self.assertEqual(cmd[cmd.index("--noise-seed")+1], "7")
+                self.assertEqual(Path(cmd[cmd.index("--noise-config")+1]), SIM / "observation_noise.yaml")
+                self.assertNotIn("--depth-mode", cmd)
+                self.assertNotIn("--depth-noise", cmd)
+            subprocess.run([*ctrl, "--dump-config"], check=True, stdout=subprocess.DEVNULL)
+            self.assertEqual(layout.read_bytes(), expected)
+        for mode in ("depth", "full"):
+            report = subprocess.check_output([LAUNCHER, "check", "-c", profile, *terrain,
+                                              "--obs-noise", mode], text=True)
+            self.assertIn(f"Observation noise={mode} seed=7", report)
+            self.assertIn("captures=31 ", report)
+            settings = [line for line in report.splitlines() if line.startswith("Depth train:")]
+            self.assertTrue(any("far_noise_std_m=" in line for line in settings))
+            if mode == "depth":
+                depth_settings = settings
+            else:
+                self.assertEqual(settings, depth_settings)
+
     def test_depth_modes(self):
         for profile, mode in [("config_climb_depth_ppo_30000.yaml", "clean"),
                               ("config_climb_v0.yaml", "play"), ("config_climb_v1.yaml", "clean")]:
@@ -154,6 +185,10 @@ class Profiles(unittest.TestCase):
             (modern, ["--depth-mode", "train", "--depth-seed", "-1"], "4294967295"),
             (modern, ["--depth-mode", "train", "--depth-seed", "4294967296"], "4294967295"),
             (modern, ["--depth-mode", "play", "--depth-noise", "on"], "Stage 4A"),
+            (modern, ["--obs-noise", "full"], "6612D"),
+            (modern, ["--obs-noise", "off", "--depth-noise", "off"], "--depth-"),
+            (modern, ["--noise-seed", "7"], "--obs-noise"),
+            (modern, ["--obs-noise", "depth", "--noise-seed", "-1"], "4294967295"),
             ("config_climb_stage4a_7000.yaml", ["--depth-mode", "clean", "--depth-noise", "on"], "play"),
             ("config_climb_stage4a_7000.yaml", ["--depth-seed", "7"], "带噪 play"),
         ]:

@@ -1,0 +1,26 @@
+# Shared Sim2Sim sensor settings. Units are metres, seconds, radians unless marked.
+# Intrinsics, depth range, capture period and fixed play delay come from the camera contract.
+depth:
+  noise_std_m: 0.01
+  dropout_prob: 0.01
+  depth_dr:
+    enabled: true
+    far_noise_std_m: 0.03
+    edge_threshold_m: 0.25
+    edge_dropout_prob: 0.30   # far side of a 1x5 neighbourhood, groups of 3 rows
+    patch_dropout_prob: 0.005 # per 2x3 block
+    blur_prob: 0.50          # per capture, normalized 3x3 convolution
+    blur_sigma_px: 1.0
+    ood_frame_prob: 0.002
+  randomize_capture_phase: true
+  delay_range_s: [0.0, 0.04]
+  delay_jitter_s: 0.005
+  frame_drop_prob: 0.01
+mount:
+  xyz_m: [0.002, 0.002, 0.002] # uniform half-ranges in torso axes
+  rpy_deg: [0.3, 0.5, 0.3]    # uniform half-ranges in D435 link axes
+proprio:
+  projected_gravity: 0.05
+  base_ang_vel: 0.20
+  joint_pos_rel: 0.01
+  joint_vel: 1.5

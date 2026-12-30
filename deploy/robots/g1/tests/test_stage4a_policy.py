@@ -32,6 +32,46 @@ def samples(taps, sdk_index, default):
     return data
 
 
+def check_proprio(executable, folder, source, output, data, clean):
+    noise = Path(__file__).resolve().parents[4] / "mujoco/simulate/observation_noise.yaml"
+    cfg = yaml.safe_load(noise.read_text())["proprio"]
+
+    def run(seed):
+        subprocess.run([executable, folder, source, output, noise, str(seed)], check=True)
+        return np.load(output)
+
+    result = run(7)
+    np.testing.assert_array_equal(result, run(7))
+    if np.array_equal(result[:, 3:323], run(8)[:, 3:323]):
+        raise AssertionError("Changing noise seed had no effect")
+    obs, actions, _ = np.split(result, [6612, 6641], axis=1)
+    np.testing.assert_array_equal(obs[:, :3], clean[:, :3])
+    np.testing.assert_array_equal(obs[:, 468:], clean[:, 468:])
+    cuts = [3, 18, 33, 178, 323]
+    terms = ("projected_gravity", "base_ang_vel", "joint_pos_rel", "joint_vel")
+    for a, b, key in zip(cuts, cuts[1:], terms):
+        measured = obs[:, a:b].reshape(len(data), 5, -1)
+        nominal = clean[:, a:b].reshape(measured.shape)
+        peak = np.abs(measured[:, -1] - nominal[:, -1]).max()
+        if peak > cfg[key] + 2e-6 or (cfg[key] and not peak):
+            raise AssertionError(f"Invalid {key} noise, peak={peak}")
+        for i, (reset, held) in enumerate(data[:, :2]):
+            if reset:
+                history = [measured[i, -1]] * 5
+            history.extend([history[-1]] * int(held))
+            history.append(measured[i, -1])
+            np.testing.assert_array_equal(measured[i], history[-5:])
+    # Action history follows the noisy policy's own previously executed outputs.
+    for i, (reset, held) in enumerate(data[:, :2]):
+        if reset:
+            previous = np.zeros(29, np.float32)
+            history = [previous] * 5
+        history.extend([previous] * (1 + int(held)))
+        np.testing.assert_array_equal(obs[i, 323:468], np.concatenate(history[-5:]))
+        previous = actions[i]
+    print("PASS proprio noise: seeds, limits, reset, held steps, clean commands/actions/depth")
+
+
 def compare(executable, folder):
     cfg = yaml.safe_load((folder / "params/deploy.yaml").read_text())
     model = folder / "exported" / cfg["policy_contract"]["model"]
@@ -46,6 +86,7 @@ def compare(executable, folder):
         np.save(source, data)
         subprocess.run([executable, folder, source, output], check=True)
         observations, actions, targets = np.split(np.load(output), [6612, 6641], axis=1)
+        check_proprio(executable, folder, source, output, data, observations)
 
     session = ort.InferenceSession(str(model), providers=["CPUExecutionProvider"])
     max_error = 0.

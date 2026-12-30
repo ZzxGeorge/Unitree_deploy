@@ -20,11 +20,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "cnpy.h"
+#include "climb_depth_wire.h"
 #include "isaaclab/algorithms/algorithms.h"
 
 namespace climb {
 constexpr std::size_t kWidth=48, kHeight=32, kPixels=kWidth*kHeight;
-constexpr std::size_t kHistory=4, kFeature=64, kHeader=32, kPacket=kHeader+4*kPixels;
+constexpr std::size_t kHistory=4, kFeature=64, kHeader=wire::header, kPacket=kHeader+4*kPixels;
 
 inline float normalize_depth(float z, float near, float far) {
     return std::isfinite(z) && z>=near && z<=far ? (z-near)/(far-near) : 1.f;
@@ -35,6 +36,8 @@ struct DepthFrame {
     uint64_t sequence=0, session=0;
     double simulation_time=0;
     std::chrono::steady_clock::time_point received{};
+    double delivered=0;
+    uint16_t preview_port=0;  // network byte order, loopback only
 };
 
 class DepthReceiver {
@@ -70,8 +73,18 @@ public:
     DepthFrame latest_at(double simulation_time) const {
         std::lock_guard<std::mutex> lock(mutex_);
         for (auto it=frames_.rbegin();it!=frames_.rend();++it)
-            if (it->simulation_time<=simulation_time+1e-9) return *it;
+            if (it->delivered<=simulation_time+1e-9) return *it;
         return {};
+    }
+    void confirm(const DepthFrame& frame) const {
+        if (!frame.preview_port) return;
+        sockaddr_in dest{};
+        dest.sin_family=AF_INET;
+        dest.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        dest.sin_port=frame.preview_port;
+        const wire::UsedFrame ack{frame.session,frame.sequence};
+        // Preview is best-effort. It never blocks control or changes the policy input.
+        ::sendto(socket_,&ack,sizeof(ack),MSG_DONTWAIT,reinterpret_cast<const sockaddr*>(&dest),sizeof(dest));
     }
     bool fresh(double timeout) const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -81,21 +94,30 @@ public:
 private:
     template<class T> static T read(const char* p) { T value;std::memcpy(&value,p,sizeof(value));return value; }
     void receive() {
-        std::array<char,kPacket+1> packet{};
+        constexpr std::size_t timed_size=wire::timed_header+4*kPixels;
+        std::array<char,timed_size+1> packet{};
         while (running_) {
-            const auto size=::recv(socket_,packet.data(),packet.size(),0);
+            sockaddr_in from{};
+            socklen_t addrlen=sizeof(from);
+            const auto size=::recvfrom(socket_,packet.data(),packet.size(),0,
+                                       reinterpret_cast<sockaddr*>(&from),&addrlen);
             if (size<0) {std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;}
-            if (size!=static_cast<ssize_t>(kPacket) || std::memcmp(packet.data(),"G1DP",4)!=0 ||
+            const bool timed=size==timed_size && std::memcmp(packet.data(),wire::timed,4)==0;
+            if ((!timed && (size!=kPacket || std::memcmp(packet.data(),wire::legacy,4)!=0)) ||
                 read<uint16_t>(packet.data()+4)!=kWidth || read<uint16_t>(packet.data()+6)!=kHeight) continue;
             DepthFrame next;
             next.sequence=read<uint64_t>(packet.data()+8);
             next.simulation_time=read<double>(packet.data()+16);
             next.session=read<uint64_t>(packet.data()+24);
             if (!std::isfinite(next.simulation_time) || next.simulation_time<0) continue;
+            next.delivered=timed ? read<double>(packet.data()+kHeader) : next.simulation_time;
+            if (!std::isfinite(next.delivered) || next.delivered<next.simulation_time) continue;
+            if (timed && from.sin_addr.s_addr==htonl(INADDR_LOOPBACK)) next.preview_port=from.sin_port;
             next.received=std::chrono::steady_clock::now();
             next.pixels.resize(kPixels);
+            const auto header=timed ? wire::timed_header : kHeader;
             for (std::size_t i=0;i<kPixels;++i)
-                next.pixels[i]=normalize_depth(read<float>(packet.data()+kHeader+4*i),near_,far_);
+                next.pixels[i]=normalize_depth(read<float>(packet.data()+header+4*i),near_,far_);
             std::lock_guard<std::mutex> lock(mutex_);
             // Publisher sessions are monotonic epoch counters. Delayed packets from
             // a retired session cannot reintroduce the previous episode.
@@ -143,8 +165,8 @@ protected:
         session_=frame.session;
         return frame;
     }
-private:
     DepthReceiver& receiver_;
+private:
     double timeout_;
     uint64_t session_=0;
     DepthFrame control_frame_;

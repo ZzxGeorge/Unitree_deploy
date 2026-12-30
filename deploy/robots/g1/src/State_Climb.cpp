@@ -54,6 +54,15 @@ State_Climb::State_Climb(int state, std::string name) : FSMState(state,name) {
     max_control_lateness_ms_=static_cast<uint32_t>(std::lround(max_lateness*1000));
     max_skipped_steps_per_second_=static_cast<unsigned>(max_skipped);
     const auto contract=deploy["policy_contract"];
+    if (param::proprio_noise.IsMap()) {
+        if (!use_sim_time_ || !contract || contract["proprio_dim"].as<int>(0)!=468)
+            throw std::invalid_argument("Observation noise requires a 468D sim-clock Climb policy");
+        const auto& cfg_noise=param::proprio_noise;
+        climb::enable_proprio_noise(*env_->observation_manager,cfg_noise,param::noise_seed);
+        spdlog::info("Climb uniform noise half-ranges: gravity={}, gyro={}, joint_pos_rel={}, joint_vel={}",
+            cfg_noise["projected_gravity"].as<float>(),cfg_noise["base_ang_vel"].as<float>(),
+            cfg_noise["joint_pos_rel"].as<float>(),cfg_noise["joint_vel"].as<float>());
+    }
     const bool stage4a=contract && contract["format"].as<std::string>("")=="stage4a_onnx";
     std::unique_ptr<climb::DepthPolicyBase> policy;
     if (stage4a) {

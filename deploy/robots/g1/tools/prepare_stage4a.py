@@ -1,4 +1,4 @@
-"""Package the Stage 4A export and training snapshots. Never modify the shared G1 model or FSM."""
+"""Package one 6612D visual ONNX and its training snapshots for the Climb FSM."""
 import argparse
 import hashlib
 import json
@@ -13,8 +13,17 @@ import yaml
 from prepare_climb_v2 import G1, SCENE, TrainingLoader, match
 
 
-def generate(source):
-    model_path = source / "exported/model_7000.onnx"
+DEFAULT_MODEL = "model_7000.onnx"
+DEFAULT_OUTPUT = G1 / "config/policy/climb/stage4a_7000"
+
+
+def generate(source, model_name=DEFAULT_MODEL, output_dir=None):
+    if Path(model_name).name != model_name or Path(model_name).suffix != ".onnx":
+        raise ValueError("--model must name an ONNX file inside exported/")
+    if model_name != DEFAULT_MODEL and output_dir is None:
+        raise ValueError("Specify --output-dir for a new policy to keep the original package intact")
+    root = output_dir or DEFAULT_OUTPUT
+    model_path = source / "exported" / model_name
     metadata = model_path.with_suffix(".json").read_bytes()
     meta = json.loads(metadata)
     model = onnx.load(str(model_path), load_external_data=False)
@@ -28,7 +37,8 @@ def generate(source):
         assert tensor.name == name and dtype.elem_type == onnx.TensorProto.FLOAT
         assert batch.dim_param and columns.dim_value == width
 
-    files = {"exported/model_7000.onnx": model_path.read_bytes(), "exported/model_7000.json": metadata}
+    files = {f"exported/{model_name}": model_path.read_bytes(),
+             f"exported/{model_path.with_suffix('.json').name}": metadata}
     snapshots = {}
     for name in ("env", "agent"):
         text = (source / f"params/{name}.yaml").read_text(encoding="utf-8")
@@ -81,7 +91,12 @@ def generate(source):
         count = term["history_length"] or 1
         assert count == (1 if name == "velocity_command" else 5)
         assert term["clip"] is None and term["scale"] is None
-        terms[aliases.get(name, name)] = dict(params=term["params"], scale=None, clip=None, history_length=count)
+        # Stage 4A.1 noisy_proprio(name) wraps the clean measurement. Its selector
+        # belongs to the training sensor, not the SDK's clean observation term.
+        params = term["params"]
+        if params == {"name": name}:
+            params = {}
+        terms[aliases.get(name, name)] = dict(params=params, scale=None, clip=None, history_length=count)
     terms["use_gym_history"] = False
 
     camera = dict(meta["depth_camera"])
@@ -114,19 +129,33 @@ def generate(source):
                                max_realtime_error=.2, max_control_lateness_s=.06, max_skipped_steps_per_second=3),
                   depth_camera=camera, policy_joint_names=policy, sdk_joint_names=sdk)
     files["params/deploy.yaml"] = yaml.safe_dump(deploy, sort_keys=False).encode()
-    manifest = dict(source="instinct_xu/logs/instinct_rl/Stage4", training_config="ComposableDepthStage4AEnvCfg",
+    source_id = source.name
+    if "instinct_xu" in source.parts:
+        source_id = "/".join(source.parts[source.parts.index("instinct_xu"):])
+    stage = env["run_name"].removesuffix("_6612D")
+    manifest = dict(source=source_id, training_config=f"ComposableDepth{stage}EnvCfg",
                     scene="climb/scene_climb_stage4a.xml",
                     sha256={name: hashlib.sha256(data).hexdigest() for name, data in files.items()})
     files["source_manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
-    root = G1 / "config/policy/climb/stage4a_7000"
+    # Check every destination before writing anything. Re-imports are idempotent.
     for name, data in files.items():
         destination = root / name
+        if destination.exists() and destination.read_bytes() != data:
+            raise FileExistsError(f"{destination} differs. Select a new --output-dir.")
+    for name, data in files.items():
+        destination = root / name
+        if destination.exists():
+            continue
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(data)
-    print(f"Verified Stage 4A input/output, IMU camera mount, drives and reset pose. Packaged {root}")
+        with destination.open("xb") as stream:
+            stream.write(data)
+    print(f"Verified 6612D input/output, camera mount, drives and reset pose. Packaged {root}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="Stage4 directory containing params/ and exported/")
-    generate(parser.parse_args().source)
+    parser.add_argument("source", type=Path, help="Training run containing params/ and exported/")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="Filename under exported/ (default: %(default)s)")
+    parser.add_argument("--output-dir", type=Path, help=f"Policy package directory (default: {DEFAULT_OUTPUT})")
+    args = parser.parse_args()
+    generate(args.source, args.model, args.output_dir)

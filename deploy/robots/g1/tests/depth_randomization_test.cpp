@@ -1,4 +1,5 @@
 #include "simulate/src/climb_depth_publisher.h"
+#include <vector>
 
 namespace {
 void require(bool ok, const char* msg) {
@@ -171,13 +172,41 @@ void check_stage4a_stream(const mjModel* model, mjData* data, const YAML::Node& 
     }
     require(noisy.captures()==7 && noisy.drops()==0, "play unexpectedly dropped frames");
 }
+
+void check_mount(mjModel* model, mjData* data, const YAML::Node& camera, const YAML::Node& profile) {
+    const auto strong=climb::randomized_camera(camera,profile["depth"]);
+    require(!camera["depth_dr"] && strong["depth_dr"]["enabled"].as<bool>(),
+            "the simulation profile must not mutate the deployed camera");
+    check_images(strong);
+    const int id=mj_name2id(model,mjOBJ_CAMERA,"climb_depth");
+    const int home=mj_name2id(model,mjOBJ_KEY,"home");
+    require(id>=0 && home>=0,"missing home or camera");
+    mj_resetDataKeyframe(model,data,home);
+    mj_forward(model,data);
+    const auto before=std::vector<mjtNum>(data->cam_xpos+3*id,data->cam_xpos+3*id+3);
+    const auto delta=climb::randomize_mount(model,id,profile["mount"],7);
+    mj_forward(model,data);
+    const auto installed=std::vector<mjtNum>(data->cam_xpos+3*id,data->cam_xpos+3*id+3);
+    require(before!=installed,"mount delta did not affect the ray origin");
+    for (int i=0;i<3;++i) {
+        require(std::abs(delta.xyz[i])<=profile["mount"]["xyz_m"][i].as<double>(), "xyz limits");
+        require(std::abs(delta.rpy_deg[i])<=profile["mount"]["rpy_deg"][i].as<double>(), "rpy limits");
+    }
+    const auto attitude=std::vector<mjtNum>(data->cam_xmat+9*id,data->cam_xmat+9*id+9);
+    mj_resetDataKeyframe(model,data,home);
+    mj_forward(model,data);
+    require(std::equal(installed.begin(),installed.end(),data->cam_xpos+3*id) &&
+            std::equal(attitude.begin(),attitude.end(),data->cam_xmat+9*id),
+            "reset changed the installed camera");
+    check_stream(model,data,strong);
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        const bool stage4a=argc==4 && std::string(argv[1])=="--stage4a";
+        const bool stage4a=argc>=4 && std::string(argv[1])=="--stage4a";
         if (stage4a) { ++argv; --argc; }
-        require(argc==3,"expected [--stage4a] deploy.yaml and scene XML");
+        require(argc==3 || (stage4a && argc==4),"expected [--stage4a] deploy.yaml scene.xml [noise.yaml]");
         const auto camera=YAML::LoadFile(argv[1])["depth_camera"];
         if (!stage4a) check_images(camera);
         char error[2048]{};
@@ -189,6 +218,7 @@ int main(int argc, char** argv) {
         mj_forward(model.get(),data.get());
         if (stage4a) {
             check_stage4a_stream(model.get(),data.get(),camera);
+            if (argc==4) check_mount(model.get(),data.get(),camera,YAML::LoadFile(argv[3]));
             std::cout<<"PASS Stage 4A clean/play/train, noise toggle, static pose and held frames\n";
             return 0;
         }

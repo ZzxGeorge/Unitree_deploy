@@ -2,6 +2,7 @@
 
 #include "climb_camera_geometry.h"
 #include "climb_depth_randomization.h"
+#include "climb_depth_wire.h"
 #include <mujoco/mujoco.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -24,8 +25,8 @@ public:
     ClimbDepthPublisher(const mjModel* model, const std::string& host="127.0.0.1",
                         int port=15151, YAML::Node settings=YAML::Node(), double delay_s=0.,
                         bool check_only=false, std::optional<uint32_t> noise_seed=std::nullopt,
-                        bool randomize_timing=true)
-        : model_(model), delay_s_(delay_s) {
+                        bool randomize_timing=true, bool policy_preview=false)
+        : model_(model), delay_s_(delay_s), policy_preview_(policy_preview) {
         camera_ = mj_name2id(model, mjOBJ_CAMERA, "climb_depth");
         if (camera_ < 0) throw std::runtime_error("Scene has no climb_depth camera");
         if (!std::isfinite(delay_s_) || (delay_s_ != 0. && delay_s_ != .02))
@@ -83,6 +84,8 @@ public:
         sequence_=dropped_=0;
         initialized_=false;
         pending_.clear();
+        sent_.clear();
+        confirmed_.reset();
         pixels_.fill(0.f);
         if (timing_) timing_->reset();
     }
@@ -118,16 +121,43 @@ public:
         const auto newest=std::find_if(pending_.rbegin(),pending_.rend(),
             [&](const Pending& frame){ return frame.ready<=data->time+1e-9; });
         if (newest==pending_.rend()) return false;
-        if (socket_>=0) send_frame(*newest);
+        if (socket_>=0) {
+            send_frame(*newest);
+            if (policy_preview_) {
+                sent_.push_back(*newest);
+                if (sent_.size()>16) sent_.pop_front();
+            }
+        }
         pixels_=newest->pixels;
         pending_.erase(pending_.begin(),newest.base());
         return true;
     }
+    // Controller and simulator run asynchronously. Display the last frame
+    // actually used by ONNX. Before activation or after exit, show live delivery.
+    bool poll_preview() {
+        if (!policy_preview_ || socket_<0) return false;
+        const auto before=confirmed_;
+        climb::wire::UsedFrame ack{};
+        while (::recv(socket_,&ack,sizeof(ack),MSG_DONTWAIT)==sizeof(ack)) {
+            if (ack.session!=session_ || (confirmed_ && ack.sequence<*confirmed_)) continue;
+            const auto it=std::find_if(sent_.rbegin(),sent_.rend(),
+                [&](const Pending& f){ return f.sequence==ack.sequence; });
+            if (it==sent_.rend()) continue;
+            last_ack_time_=last_time_;
+            confirmed_=ack.sequence;
+            used_pixels_=it->pixels;
+        }
+        if (last_time_-last_ack_time_>.2) confirmed_.reset();
+        return before!=confirmed_;
+    }
+    bool has_policy_preview() const { return confirmed_.has_value(); }
+    const auto& preview_pixels() const { return confirmed_ ? used_pixels_ : pixels_; }
     std::unique_ptr<unsigned char[]> preview() const {
         constexpr int scale=6, width=48*scale, height=32*scale;
         auto rgb=std::make_unique<unsigned char[]>(width*height*3);
+        const auto& shown=preview_pixels();
         for (int y=0;y<height;++y) for (int x=0;x<width;++x) {
-            const float z=pixels_[(31-y/scale)*48+x/scale];
+            const float z=shown[(31-y/scale)*48+x/scale];
             const bool valid=std::isfinite(z) && z>=.3f && z<=3.f;
             const auto gray=static_cast<unsigned char>(valid ? (3.f-z)/2.7f*255.f : 0.f);
             for (int c=0;c<3;++c) rgb[(y*width+x)*3+c]=gray;
@@ -141,24 +171,26 @@ public:
     uint64_t captures() const { return sequence_; }
     uint64_t drops() const { return dropped_; }
 private:
-    static constexpr std::size_t packet_size=32+1536*4;
     struct Pending {
         double ready, captured;
         uint64_t sequence;
         climb::DepthPixels pixels;
     };
     void send_frame(const Pending& frame) const {
-        std::array<char,packet_size> packet;
-        std::memcpy(packet.data(),"G1DP",4);
+        std::array<char,climb::wire::timed_header+1536*4> packet;
+        const auto header=policy_preview_ ? climb::wire::timed_header : climb::wire::header;
+        std::memcpy(packet.data(),policy_preview_ ? climb::wire::timed : climb::wire::legacy,4);
         write(packet.data()+4,uint16_t(48));
         write(packet.data()+6,uint16_t(32));
         write(packet.data()+8,frame.sequence);
         write(packet.data()+16,frame.captured);
         write(packet.data()+24,session_);
-        std::memcpy(packet.data()+32,frame.pixels.data(),frame.pixels.size()*sizeof(float));
-        const auto sent=::sendto(socket_,packet.data(),packet.size(),MSG_DONTWAIT,
+        if (policy_preview_) write(packet.data()+climb::wire::header,last_time_);
+        const auto bytes=frame.pixels.size()*sizeof(float);
+        std::memcpy(packet.data()+header,frame.pixels.data(),bytes);
+        const auto sent=::sendto(socket_,packet.data(),header+bytes,MSG_DONTWAIT,
             reinterpret_cast<const sockaddr*>(&endpoint_),sizeof(endpoint_));
-        if (sent!=static_cast<ssize_t>(packet.size()))
+        if (sent!=static_cast<ssize_t>(header+bytes))
             throw std::runtime_error("Failed to send climb depth frame");
     }
     void prepare_legacy_rays() {
@@ -216,4 +248,9 @@ private:
     std::optional<climb::DepthRandomizer> noise_;
     std::optional<climb::DepthDeliveryRandomizer> timing_;
     std::deque<Pending> pending_;
+    bool policy_preview_;
+    std::deque<Pending> sent_;
+    std::optional<uint64_t> confirmed_;
+    double last_ack_time_=0.;
+    climb::DepthPixels used_pixels_{};
 };

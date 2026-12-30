@@ -23,6 +23,8 @@ SCENES = ROOT / "mujoco/scenes/g1"
 CTRL = G1 / "build/g1_ctrl"
 VIEWER = SIM / "build/unitree_mujoco"
 DEPTH_MODES = ("clean", "play", "train")
+OBS_NOISE = ("off", "depth", "proprio", "full")
+NOISE_CONFIG = SIM / "observation_noise.yaml"
 
 
 def build(source, jobs):
@@ -122,7 +124,11 @@ def depth_settings(sim, mode=None, delay=None, seed=None, noise=None):
 def commands(path, args, verify=False):
     config = load_profile(path)
     sim = config["simulation"]
-    mode, delay, seed = depth_settings(sim, args.depth_mode, args.depth_delay_ms, args.depth_seed, args.depth_noise)
+    if args.obs_noise is None:
+        mode, delay, seed = depth_settings(sim, args.depth_mode, args.depth_delay_ms, args.depth_seed, args.depth_noise)
+    else:
+        # The simulation profile owns all corruption. Do not also apply legacy play/train settings.
+        mode, delay, seed = None, None, None
     scene = require_file(SCENES / sim["scene"])
     simulator = [VIEWER, "-r", "g1", "-s", scene, "-i", "0", "-n", "lo"]
     controller = [CTRL, "-n", "lo", "-c", path]
@@ -140,6 +146,10 @@ def commands(path, args, verify=False):
         stage4a = contract.get("format") == "stage4a_onnx"
         if stage4a and (not camera or contract.get("proprio_dim") != 468 or contract.get("observation_dim") != 6612):
             raise ValueError(f"Stage 4A 需要 468 维本体和四帧深度图  {deploy}")
+        if args.obs_noise is not None and (
+                not camera or contract.get("observation_dim") != 6612 or contract.get("proprio_dim") != 468
+                or contract.get("depth_taps") != [12, 6, 2, 0]):
+            raise ValueError("--obs-noise 需要 6612D 视觉观测和 [12, 6, 2, 0] 深度历史")
         if mode == "train" and (not isinstance(camera, dict) or (not stage4a and contract.get("proprio_dim") != 96)
                                 or camera.get("noise_std_m") is None or camera.get("dropout_prob") is None):
             raise ValueError(f"train 需要单帧深度代理策略或 Stage 4A 及相机噪声参数  {deploy}")
@@ -160,7 +170,16 @@ def commands(path, args, verify=False):
         simulator.append("--free-camera")
     if not depth and (mode is not None or delay):
         raise ValueError("当前配置没有深度策略，请用 -c 选择包含 Climb 的配置")
-    if depth:
+    if args.obs_noise is not None:
+        if not depth:
+            raise ValueError("--obs-noise 需要包含视觉 Climb 策略的配置")
+        noise_args = ["--obs-noise", args.obs_noise, "--noise-seed", str(args.noise_seed),
+                      "--noise-config", require_file(NOISE_CONFIG)]
+        simulator.extend(["--require-depth", *noise_args])
+        controller.extend(noise_args)
+        print(f"Observation noise={args.obs_noise}  noise_seed={args.noise_seed}  config={NOISE_CONFIG}",
+              file=sys.stderr, flush=True)
+    elif depth:
         simulator.append("--require-depth")
         if mode is None:
             simulator.extend(["--depth-delay-ms", str(delay)])
@@ -237,6 +256,8 @@ def main():
     depth.add_argument("--depth-mode", choices=DEPTH_MODES, help="模拟器深度模式，覆盖 YAML 模式和延迟")
     parser.add_argument("--depth-seed", type=int, help="train 或带噪 play 的随机种子，范围 0 至 4294967295")
     parser.add_argument("--depth-noise", choices=["on", "off"], help="Stage 4A play 图像噪声，保留固定延迟")
+    parser.add_argument("--obs-noise", choices=OBS_NOISE, help="Sim2Sim 观测噪声，省略时保留旧深度设置")
+    parser.add_argument("--noise-seed", type=int, help="观测噪声种子，默认 7，与路线种子独立")
     parser.add_argument("--course-seed", type=int, help="固定连续箱体路线种子，独立于深度种子")
     parser.add_argument("--box-count", type=int, help="覆盖箱体数量")
     parser.add_argument("--free-camera", action="store_true", help="Stage 4A 使用自由视角，不跟随骨盆")
@@ -250,6 +271,18 @@ def main():
         parser.error("--dry-run 仅用于 run / sim / ctrl")
     if args.config and action in ("build", "list", "test"):
         parser.error("-c 用于 run / sim / ctrl / check")
+    if args.obs_noise is not None:
+        if action not in ("run", "sim", "ctrl", "check"):
+            parser.error("--obs-noise 只用于 run / sim / ctrl / check")
+        if any(opt is not None for opt in (args.depth_delay_ms, args.depth_mode, args.depth_seed, args.depth_noise)):
+            parser.error("--obs-noise 与旧 --depth-* 选项不能同时使用")
+        # Identical defaults even when sim and ctrl are launched separately.
+        if args.noise_seed is None:
+            args.noise_seed = 7
+        if not 0 <= args.noise_seed < 2**32:
+            parser.error("--noise-seed 必须为 0 至 4294967295 的整数")
+    elif args.noise_seed is not None:
+        parser.error("--noise-seed 需配合 --obs-noise 使用")
     if action not in ("check", "run", "sim") and (args.free_camera or any(
             value is not None for value in (args.depth_delay_ms, args.depth_mode, args.depth_seed,
                                             args.depth_noise, args.course_seed, args.box_count))):
