@@ -1,0 +1,4 @@
+extends: config_climb_stage4a_7000.yaml
+FSM:
+  Climb:
+    policy_dir: config/policy/climb/stage4a1_9000

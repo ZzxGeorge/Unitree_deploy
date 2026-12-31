@@ -1,6 +1,6 @@
 # Stage 4B.1 · G1 Stage 4A 深度策略连续翻越
 
-在 Linux 图形桌面中从部署仓库根目录运行。单个 `model_7000.onnx` 连续控制平地行走、上台、台上运动和下台。没有自动对准、按距离切换技能、参考动作接管或跨箱复位。仅用于本机 Sim2Sim。
+在 Linux 图形桌面中从部署仓库根目录运行。用 `-c` 选择 [Stage 4A 第 7000 轮](config/config_climb_stage4a_7000.yaml) 或 [Stage 4A.1 第 9000 轮](config/config_climb_stage4a1_9000.yaml)。每次由一个 ONNX 策略连续控制平地行走、上台、台上运动和下台。没有自动对准、按距离切换技能、参考动作接管或跨箱复位。仅用于本机 Sim2Sim。
 
 ## 准备 Linux 环境
 
@@ -111,6 +111,14 @@ export MUJOCO_DIR="$HOME/.mujoco/mujoco-3.11.0"
 
 **比较策略**
 
+仓库已包含 [Stage 4A.1 策略包](config/policy/climb/stage4a1_9000/)，无需再次导入。其配置继承 Stage 4A，仅覆盖 `FSM.Climb.policy_dir`。两个模型都在图内执行 RMS 归一化，训练快照中的域随机化参数不会自动启用仿真噪声。以下两条命令使用相同的 10 箱路线和完整噪声，也可将两条命令的 `full` 同时换成 `off`、`depth` 或 `proprio`。
+
+```bash
+./g1 -c config_climb_stage4a_7000.yaml --course-seed 42 --box-count 10 --obs-noise full --noise-seed 7
+# 在控制器终端按 Ctrl+C 退出后，再启动第二个策略
+./g1 -c config_climb_stage4a1_9000.yaml --course-seed 42 --box-count 10 --obs-noise full --noise-seed 7
+```
+
 每次退出并重启两个进程，仅替换 `-c`，固定模式、箱数、路线参数、`--course-seed 42` 和 `--noise-seed 7`。地形、像素、时序、外参和本体各有独立随机数流。相同构建和种子下，按采集序号与推理步序号复用随机样本。尽量保持相同的进入 Climb 时间、操控序列和复位时机。按 R 会继续使用当前随机数流，完整重启才能从头复现。不同动作会产生不同视野和运动状态，手动操作与两进程调度也会影响结果。
 
 ### 旧深度噪声选项
@@ -202,4 +210,4 @@ PATH="$PWD/.venv/bin:$PATH" ./g1 test -j 4
 
 包含旧配置回归、四种模式联合与分开启动、组合键与断流、旋转净距和复现、实际相机外参及复位、交付时间与预览确认测试。`stage4a_policy` 使用 21 步输入，覆盖重复帧、漏拍、复位、本体噪声边界、历史及种子复现，比较 6612 维观测、同输入 29 维动作及 SDK 关节目标。测试使用内存消息，不连接机器人。
 
-Windows 开发端通过 Python 语法、模拟配置读取下的双进程命令拼装、旧参数兼容、路线 XML 复现及原包摘要检查。导入检查使用现有 ONNX 和模拟的 4A.1 配置。未在本地编译或运行 MuJoCo。真实 4A.1 权重、C++ 数值一致性、图形窗口、SDK2 及连续翻越表现留待 Linux 验证。
+Windows 开发端已用实际的 `model_9000.onnx` 完成导入和静态接口检查。两版 `deploy.yaml` 仅模型文件名不同。未在本地编译或运行 MuJoCo。C++ 数值一致性、图形窗口、SDK2 及连续翻越表现留待 Linux 验证。

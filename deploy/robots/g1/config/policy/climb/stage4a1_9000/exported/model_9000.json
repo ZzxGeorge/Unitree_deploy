@@ -1,0 +1,161 @@
+{
+  "depth_camera": {
+    "source_width": 848,
+    "source_height": 480,
+    "fx": 446.80277311912806,
+    "fy": 432.97146126514167,
+    "ppx": 423.5,
+    "ppy": 239.5,
+    "distortion_coeffs": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "render_width": 48,
+    "render_height": 32,
+    "delay_range_s": [
+      0.0,
+      0.04
+    ],
+    "delay_jitter_s": 0.005,
+    "frame_drop_prob": 0.01,
+    "play_delay_s": 0.02,
+    "randomize_capture_phase": true
+  },
+  "depth_taps": [
+    12,
+    6,
+    2,
+    0
+  ],
+  "depth_update_period_s": 0.03333333333333333,
+  "depth_near_m": 0.3,
+  "depth_far_m": 3.0,
+  "depth_position": [
+    0.0576235,
+    0.01753,
+    0.42987
+  ],
+  "depth_optical_quaternion_wxyz": [
+    -0.2557071857487173,
+    0.6592524821011074,
+    -0.6592524821011074,
+    0.2557071857487173
+  ],
+  "depth_noise_std_m": 0.01,
+  "depth_dropout_prob": 0.01,
+  "depth_frame": "torso_link",
+  "depth_type": "distance_to_image_plane",
+  "stage4a_version": 1,
+  "obs_schema": [
+    [
+      "velocity_command",
+      3
+    ],
+    [
+      "projected_gravity",
+      15
+    ],
+    [
+      "base_ang_vel",
+      15
+    ],
+    [
+      "joint_pos_rel",
+      145
+    ],
+    [
+      "joint_vel",
+      145
+    ],
+    [
+      "last_action",
+      145
+    ],
+    [
+      "depth_image",
+      6144
+    ]
+  ],
+  "depth_shape": [
+    4,
+    32,
+    48
+  ],
+  "depth_units": "optical_z_m",
+  "invalid_depth": "far",
+  "depth_scaling": "(z-near)/(far-near)",
+  "history_order": "oldest_first_per_term",
+  "actor_input": [
+    "normalized_cmd_proprio468",
+    "depth_latent64"
+  ],
+  "action_joints": [
+    "left_hip_pitch_joint",
+    "right_hip_pitch_joint",
+    "waist_yaw_joint",
+    "left_hip_roll_joint",
+    "right_hip_roll_joint",
+    "waist_roll_joint",
+    "left_hip_yaw_joint",
+    "right_hip_yaw_joint",
+    "waist_pitch_joint",
+    "left_knee_joint",
+    "right_knee_joint",
+    "left_shoulder_pitch_joint",
+    "right_shoulder_pitch_joint",
+    "left_ankle_pitch_joint",
+    "right_ankle_pitch_joint",
+    "left_shoulder_roll_joint",
+    "right_shoulder_roll_joint",
+    "left_ankle_roll_joint",
+    "right_ankle_roll_joint",
+    "left_shoulder_yaw_joint",
+    "right_shoulder_yaw_joint",
+    "left_elbow_joint",
+    "right_elbow_joint",
+    "left_wrist_roll_joint",
+    "right_wrist_roll_joint",
+    "left_wrist_pitch_joint",
+    "right_wrist_pitch_joint",
+    "left_wrist_yaw_joint",
+    "right_wrist_yaw_joint"
+  ],
+  "action_scale": 1.0,
+  "action_offset": "default_joint_pos",
+  "control_dt_s": 0.02,
+  "rms_epsilon": 0.01,
+  "default_joint_pos": [
+    -0.31200000643730164,
+    -0.31200000643730164,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.6690000295639038,
+    0.6690000295639038,
+    0.20000000298023224,
+    0.20000000298023224,
+    -0.3630000054836273,
+    -0.3630000054836273,
+    0.20000000298023224,
+    -0.20000000298023224,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.6000000238418579,
+    0.6000000238418579,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ]
+}

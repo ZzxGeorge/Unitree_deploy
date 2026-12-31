@@ -1,0 +1,12 @@
+{
+  "source": "instinct_xu/logs/instinct_rl/Stage4a1",
+  "training_config": "ComposableDepthStage4A1EnvCfg",
+  "scene": "climb/scene_climb_stage4a.xml",
+  "sha256": {
+    "exported/model_9000.onnx": "0fc3fff99111c2b890ea4240d7fe94594158428e61b2684764173265d51fa163",
+    "exported/model_9000.json": "ee3c78d90effadb408ba3d85f636d1a5e1d70ee4979afe73d5339e7e4114287c",
+    "params/env.yaml": "8c48beddcd5245bbdfcc764e4f83fd58d8e698d3f45fbd521aaae18483742582",
+    "params/agent.yaml": "dab8ecf93b6a01caca1990bb7fb70b2d23eb8fe1fa1e7c27fde0507849e1f814",
+    "params/deploy.yaml": "995aecf74e2b6b7475b5ee74ace0878005a8691d76ed63d05a136b9ada757c47"
+  }
+}
